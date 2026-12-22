@@ -1,5 +1,7 @@
 # Icon Nest
 
+[![Windows CI](https://github.com/ciaranhunt/icon-nest/actions/workflows/windows.yml/badge.svg)](https://github.com/ciaranhunt/icon-nest/actions/workflows/windows.yml)
+
 Icon Nest 是一个面向 Windows 10/11 的桌面图标整理工具，目标体验对标 Fences 5。应用通过透明的 GPUI 桌面画布接管桌面项目，让用户用可移动、可缩放、可折叠、可锁定的分区整理图标，同时保留 Windows Shell 的原生打开、重命名、回收站和拖放语义。
 
 项目使用 Rust 2024 edition 和 GPUI 0.3.0，按照 SDD（Spec-Driven Development）流程先定义规格、契约和数据模型，再实现代码。
