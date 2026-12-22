@@ -252,3 +252,89 @@ fn read_only_state_rejects_layout_mutation() {
         state.apply(icon_nest_domain::DomainCommand::SetAllFencesCollapsed { collapsed: true });
     assert!(result.is_err());
 }
+
+#[test]
+fn batch_move_compacts_both_groups_and_survives_reload() {
+    use icon_nest_domain::layout_engine::{assign_item, assign_items, create_fence};
+    let root = temp_dir("move");
+    let store = LayoutStore::new(root.join("layout.json"));
+    let mut layout = sample_layout();
+    let source = layout.fences[0].id;
+    let dest = create_fence(
+        &mut layout,
+        "monitor:primary",
+        LogicalPoint::new(500., 50.),
+        LogicalSize::new(400., 300.),
+        None,
+    )
+    .unwrap()
+    .id;
+    for id in ["b", "c", "d"] {
+        assign_item(&mut layout, id, source, None).unwrap();
+    }
+    for id in ["x", "y"] {
+        assign_item(&mut layout, id, dest, None).unwrap();
+    }
+    assign_items(&mut layout, &["c".into(), "b".into()], dest, Some(1)).unwrap();
+    assign_items(&mut layout, &["x".into(), "b".into()], dest, Some(2)).unwrap();
+    store.save_and_stamp(&mut layout).unwrap();
+    let loaded = store.load().unwrap().layout;
+    let ids = |fence| {
+        let mut items: Vec<_> = loaded
+            .assignments
+            .iter()
+            .filter(|a| a.fence_id == Some(fence))
+            .collect();
+        items.sort_by_key(|a| a.order);
+        items
+            .into_iter()
+            .map(|a| a.item_id.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(layout.saved_at_unix_ms, loaded.saved_at_unix_ms);
+    assert_eq!(ids(source), ["mock:file:1", "d"]);
+    assert_eq!(ids(dest), ["c", "y", "x", "b"]);
+    layout.fences[0].locked = true;
+    let original = layout.clone();
+    assert!(assign_items(&mut layout, &["b".into(), "d".into()], dest, Some(0)).is_err());
+    assert_eq!(layout, original);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn polling_session_does_not_remove_in_progress_write() {
+    let root = temp_dir("session-poll");
+    let store = TakeoverSessionStore::new(root.join("session.json"));
+    let session = TakeoverSession::new(1234, true, 1000);
+    store.save(&session).unwrap();
+    fs::write(store.temp_path(), b"next").unwrap();
+    assert_eq!(store.load().unwrap(), Some(session));
+    assert_eq!(fs::read(store.temp_path()).unwrap(), b"next");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn unreadable_primary_preserves_backup_and_disables_saves() {
+    let dir = temp_dir("unreadable");
+    let store = LayoutStore::new(dir.join("layout.json"));
+    fs::create_dir(store.path()).unwrap();
+    let original = serde_json::to_vec(&sample_layout()).unwrap();
+    fs::write(store.backup_path(), &original).unwrap();
+    let loaded = store.load().unwrap();
+    assert!(loaded.read_only);
+    assert_eq!(loaded.source, LoadSource::Backup);
+    assert!(store.path().is_dir());
+    assert_eq!(fs::read(store.backup_path()).unwrap(), original);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn future_backup_is_not_treated_as_corrupt() {
+    let dir = temp_dir("future-backup");
+    let store = LayoutStore::new(dir.join("layout.json"));
+    let original = r#"{"schema_version":9999,"future":true}"#;
+    fs::write(store.backup_path(), original).unwrap();
+    assert!(store.load().unwrap().read_only);
+    assert_eq!(fs::read_to_string(store.backup_path()).unwrap(), original);
+    fs::remove_dir_all(dir).unwrap();
+}

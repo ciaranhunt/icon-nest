@@ -205,7 +205,7 @@ fn run_ipc_thread(
         // SAFETY: The message structure is writable and no thread filter is
         // applied. GetMessageW returns 0 for WM_QUIT and -1 for errors.
         let status = unsafe { GetMessageW(&mut message, None, 0, 0) };
-        if !status.as_bool() {
+        if status.0 <= 0 {
             break;
         }
         // SAFETY: Standard Win32 message translation and dispatch.

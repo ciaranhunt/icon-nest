@@ -484,13 +484,6 @@ impl DesktopInteractionController {
 
     pub fn cancel(&mut self) -> bool {
         let was_active = !matches!(self.interaction, DesktopInteraction::Idle);
-        if let DesktopInteraction::Dragging(mut drag) =
-            std::mem::replace(&mut self.interaction, DesktopInteraction::Idle)
-        {
-            drag.cancel();
-            self.interaction = DesktopInteraction::Dragging(drag);
-            return true;
-        }
         self.interaction = DesktopInteraction::Idle;
         if !was_active {
             self.selection.clear();
@@ -530,6 +523,7 @@ impl DesktopInteractionController {
         original_origin: LogicalPoint,
         original_size: LogicalSize,
     ) {
+        self.last_pointer = point;
         self.focus = FocusTarget::Fence(fence_id);
         self.interaction = DesktopInteraction::ResizingFence {
             fence_id,

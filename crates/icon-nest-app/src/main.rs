@@ -14,7 +14,7 @@ use icon_nest_domain::{LayoutStore, TakeoverStatus, default_layout_path, default
 #[cfg(target_os = "windows")]
 use icon_nest_platform::{
     SingleInstanceGuard, SingleInstanceOutcome, acquire_single_instance, broadcast_restore,
-    broadcast_show, native_host,
+    broadcast_show, diagnostics::Failure, native_host,
 };
 #[cfg(target_os = "windows")]
 use icon_nest_ui::LaunchOutcome;
@@ -64,6 +64,7 @@ fn run_restore() -> ExitCode {
             exit_code
         }
         Err(error) => {
+            Failure::Restore.record();
             eprintln!("恢复失败：{error}");
             ExitCode::from(1)
         }
@@ -112,6 +113,7 @@ fn restore_native_now(session_path: Option<&Path>) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
+            Failure::Restore.record();
             eprintln!("恢复失败：{error}");
             ExitCode::from(1)
         }
@@ -129,6 +131,7 @@ fn run_application(autostart: bool) -> ExitCode {
         }
         Ok(SingleInstanceOutcome::Primary(guard)) => run_primary_application(&guard),
         Err(error) => {
+            Failure::Startup.record();
             eprintln!("启动失败：无法建立单实例锁：{error}");
             ExitCode::from(1)
         }
@@ -137,7 +140,16 @@ fn run_application(autostart: bool) -> ExitCode {
 
 #[cfg(target_os = "windows")]
 fn run_primary_application(_guard: &SingleInstanceGuard) -> ExitCode {
+    // Recovery must precede fallible layout parsing, display discovery and
+    // GPUI startup. A failed launch must not strand a previous hidden desktop.
+    let host = native_host();
+    if let Err(error) = host.restore_native_desktop() {
+        Failure::Startup.record();
+        eprintln!("启动失败：无法恢复上次桌面会话：{error}");
+        return ExitCode::from(1);
+    }
     let Some(layout_path) = default_layout_path() else {
+        Failure::Startup.record();
         eprintln!("启动失败：无法确定用户配置目录");
         return ExitCode::from(1);
     };
@@ -145,18 +157,21 @@ fn run_primary_application(_guard: &SingleInstanceGuard) -> ExitCode {
     let loaded = match layout_store.load() {
         Ok(loaded) => loaded,
         Err(error) => {
+            Failure::LayoutLoad.record();
             eprintln!("启动失败：无法加载布局：{error}");
             return ExitCode::from(1);
         }
     };
 
-    match icon_nest_ui::gpui_shell::run(loaded, layout_store, native_host()) {
+    match icon_nest_ui::gpui_shell::run(loaded, layout_store, host) {
         LaunchOutcome::Exited => ExitCode::SUCCESS,
         LaunchOutcome::NoWindowDesktopUnavailable(message) => {
+            Failure::Startup.record();
             eprintln!("启动失败：{message}");
             ExitCode::from(1)
         }
         LaunchOutcome::Fatal(message) => {
+            Failure::Runtime.record();
             eprintln!("运行失败：{message}");
             ExitCode::from(1)
         }

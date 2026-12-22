@@ -523,3 +523,114 @@ fn metrics_scale_and_selection_rect_are_stable() {
     );
     assert_eq!(rect, LogicalRect::new(100.0, 80.0, 100.0, 100.0));
 }
+
+#[test]
+fn failed_startup_registration_preserves_settings_and_pending_edits() {
+    let host = Arc::new(MockDesktopHost::new());
+    host.set_errors(icon_nest_platform::mock::MockErrors {
+        startup: Some(icon_nest_platform::PlatformError::AccessDenied(
+            "Run".into(),
+        )),
+        ..Default::default()
+    });
+    let mut bridge = UiBridge::new(AppState::new(layout()), host.clone());
+    for dirty in [false, true] {
+        bridge.state.dirty = dirty;
+        assert!(
+            bridge
+                .handle_menu_action(MenuAction::ToggleStartWithWindows(true))
+                .is_err()
+        );
+        assert_eq!(bridge.state.dirty, dirty);
+        assert!(!bridge.layout().settings.start_with_windows);
+        assert!(!host.start_with_windows());
+    }
+}
+
+#[test]
+fn escape_ends_drag_without_clearing_selection() {
+    let mut controller = DesktopInteractionController::default();
+    controller.selection.select_only("file");
+    controller.begin_icon_drag(vec!["file".into()], LogicalPoint::new(0.0, 0.0), None);
+    controller.update_pointer(LogicalPoint::new(40.0, 40.0));
+    assert!(controller.cancel());
+    assert_eq!(controller.interaction, DesktopInteraction::Idle);
+    assert!(controller.selection.contains("file"));
+}
+
+#[test]
+fn overlay_requires_an_active_session_and_visible_desktop() {
+    let mut bridge = UiBridge::new(AppState::new(layout()), Arc::new(MockDesktopHost::new()));
+    assert!(!bridge.overlay_visible());
+    icon_nest_ui::app::start_takeover(&mut bridge, &[]).unwrap();
+    assert!(bridge.overlay_visible());
+    bridge.state.desktop_visible = false;
+    assert!(!bridge.overlay_visible());
+    bridge.state.desktop_visible = true;
+    bridge
+        .state
+        .takeover_session
+        .as_mut()
+        .unwrap()
+        .native_icons_were_visible = false;
+    assert!(!bridge.overlay_visible());
+    bridge
+        .state
+        .takeover_session
+        .as_mut()
+        .unwrap()
+        .native_icons_were_visible = true;
+    icon_nest_ui::app::stop_takeover(&mut bridge).unwrap();
+    assert!(!bridge.overlay_visible());
+}
+
+#[test]
+fn removing_a_mixed_selection_is_atomic_and_skips_free_items() {
+    use icon_nest_domain::layout_engine::{assign_item, create_fence};
+    let mut layout = layout();
+    for (index, id) in ["a", "b"].into_iter().enumerate() {
+        let fence = create_fence(
+            &mut layout,
+            "primary",
+            LogicalPoint::new(400.0 * index as f32, 0.0),
+            LogicalSize::new(360.0, 260.0),
+            None,
+        )
+        .unwrap();
+        assign_item(&mut layout, id, fence.id, None).unwrap();
+    }
+    layout
+        .assignments
+        .push(icon_nest_domain::ItemAssignment::free(
+            "free",
+            Some("primary".into()),
+            0,
+            None,
+        ));
+    layout.fences[1].locked = true;
+    let mut bridge = UiBridge::new(
+        AppState::new(layout.clone()),
+        Arc::new(MockDesktopHost::new()),
+    );
+    bridge.set_selection(vec!["a".into(), "free".into(), "b".into()]);
+    assert!(
+        bridge
+            .handle_menu_action(MenuAction::RemoveSelectedFromFence)
+            .is_err()
+    );
+    assert_eq!(bridge.state.layout, layout);
+    assert!(!bridge.state.dirty);
+    bridge.state.layout.fences[1].locked = false;
+    bridge
+        .handle_menu_action(MenuAction::RemoveSelectedFromFence)
+        .unwrap();
+    assert!(
+        bridge
+            .state
+            .layout
+            .assignments
+            .iter()
+            .all(|a| a.fence_id.is_none())
+    );
+    icon_nest_domain::validate_layout(&bridge.state.layout).unwrap();
+}

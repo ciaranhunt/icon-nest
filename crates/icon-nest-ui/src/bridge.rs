@@ -124,6 +124,16 @@ impl UiBridge {
         self.fences_visible
     }
 
+    #[must_use]
+    pub fn overlay_visible(&self) -> bool {
+        self.fences_visible
+            && self.state.desktop_visible
+            && self.state.takeover_session.as_ref().is_some_and(|session| {
+                session.status == icon_nest_domain::TakeoverStatus::Active
+                    && session.native_icons_were_visible
+            })
+    }
+
     pub fn set_selection(&mut self, selected: Vec<ItemId>) {
         self.selected = selected;
     }
@@ -171,10 +181,20 @@ impl UiBridge {
     /// Apply a domain command, execute its effects, and convert failures to
     /// actionable toasts.
     pub fn dispatch(&mut self, command: DomainCommand) -> Result<Vec<DomainEffect>, BridgeError> {
+        let startup = matches!(command, DomainCommand::SetStartWithWindows { .. }).then_some((
+            self.state.layout.settings.start_with_windows,
+            self.state.dirty,
+        ));
         match self.state.apply(command) {
             Ok(effects) => {
                 self.pending_effects.extend(effects.clone());
-                self.drain_effects()?;
+                if let Err(error) = self.drain_effects() {
+                    if let Some((enabled, dirty)) = startup {
+                        self.state.layout.settings.start_with_windows = enabled;
+                        self.state.dirty = dirty;
+                    }
+                    return Err(error);
+                }
                 Ok(effects)
             }
             Err(error) => {
@@ -209,7 +229,7 @@ impl UiBridge {
         }
     }
 
-    fn execute_effect(&mut self, effect: DomainEffect) -> Result<(), BridgeError> {
+    pub(crate) fn execute_effect(&mut self, effect: DomainEffect) -> Result<(), BridgeError> {
         match effect {
             DomainEffect::PersistLayout => {
                 // Persistence is intentionally scheduled by the app layer with
@@ -307,6 +327,9 @@ impl UiBridge {
             Ok(monitors) => {
                 let reconciled =
                     icon_nest_domain::reconcile_monitors(self.state.layout.clone(), &monitors);
+                if self.state.layout != reconciled.layout && !self.state.read_only {
+                    self.state.dirty = true;
+                }
                 self.state.layout = reconciled.layout;
                 for warning in reconciled.warnings {
                     self.push_toast(Toast::new(ToastKind::Warning, warning));
@@ -441,28 +464,14 @@ impl UiBridge {
             MenuAction::DeleteSelected => DomainCommand::DeleteItems {
                 ids: self.selected.clone(),
             },
-            MenuAction::MoveSelectedToFence(fence_id) => {
-                let mut all_effects = Vec::new();
-                for item_id in self.selected.clone() {
-                    all_effects.extend(self.dispatch(DomainCommand::AssignItem {
-                        item_id,
-                        fence_id,
-                        order: None,
-                    })?);
-                }
-                return Ok(all_effects);
-            }
-            MenuAction::RemoveSelectedFromFence => {
-                let mut all_effects = Vec::new();
-                for item_id in self.selected.clone() {
-                    all_effects.extend(self.dispatch(DomainCommand::RemoveItemFromFence {
-                        item_id,
-                        monitor_key: None,
-                        position: None,
-                    })?);
-                }
-                return Ok(all_effects);
-            }
+            MenuAction::MoveSelectedToFence(fence_id) => DomainCommand::AssignItems {
+                ids: self.selected.clone(),
+                fence_id,
+                order: None,
+            },
+            MenuAction::RemoveSelectedFromFence => DomainCommand::RemoveItemsFromFences {
+                ids: self.selected.clone(),
+            },
             MenuAction::ToggleFencesVisible => {
                 return self.toggle_fences_visibility().map(|()| Vec::new());
             }
@@ -678,7 +687,7 @@ impl UiBridge {
             .map(|(_, appearance)| appearance)
     }
 
-    fn report_platform_error(&mut self, error: &PlatformError) {
+    pub(crate) fn report_platform_error(&mut self, error: &PlatformError) {
         if *error == PlatformError::UserCancelled {
             return;
         }

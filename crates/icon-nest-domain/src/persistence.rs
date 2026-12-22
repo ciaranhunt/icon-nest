@@ -133,7 +133,11 @@ impl LayoutStore {
     pub fn save(&self, layout: &Layout) -> Result<(), DomainError> {
         let mut to_save = layout.clone();
         to_save.saved_at_unix_ms = now_unix_ms();
-        validate_layout(&to_save)?;
+        self.write_layout(&to_save)
+    }
+
+    fn write_layout(&self, to_save: &Layout) -> Result<(), DomainError> {
+        validate_layout(to_save)?;
 
         let parent = self
             .path
@@ -145,9 +149,15 @@ impl LayoutStore {
         let temp = self.temp_path();
         write_synced(&temp, &bytes)?;
 
-        if self.path.exists() {
+        if self.path.try_exists()? {
             let backup = self.backup_path();
-            if let Err(error) = fs::copy(&self.path, &backup) {
+            let backup_temp = append_suffix(&backup, ".tmp");
+            if let Err(error) = fs::read(&self.path)
+                .map_err(DomainError::from)
+                .and_then(|bytes| write_synced(&backup_temp, &bytes))
+                .and_then(|()| fs::rename(&backup_temp, &backup).map_err(DomainError::from))
+            {
+                let _ = fs::remove_file(&backup_temp);
                 let _ = fs::remove_file(&temp);
                 return Err(DomainError::Io(format!(
                     "failed to back up existing layout to '{}': {error}",
@@ -172,7 +182,7 @@ impl LayoutStore {
         let stamp = now_unix_ms();
         let previous = layout.saved_at_unix_ms;
         layout.saved_at_unix_ms = stamp;
-        if let Err(error) = self.save(layout) {
+        if let Err(error) = self.write_layout(layout) {
             layout.saved_at_unix_ms = previous;
             return Err(error);
         }
@@ -187,42 +197,52 @@ impl LayoutStore {
             warnings.push(error.to_string());
         }
 
-        let primary_issue = if self.path.exists() {
-            match self.load_primary(&mut warnings) {
+        let mut read_only = false;
+        match self.path.try_exists() {
+            Ok(true) => match self.load_primary(&mut warnings) {
                 Ok(Some(loaded)) => return Ok(loaded),
-                Ok(None) => None,
-                Err(error) => Some(error),
+                Ok(None) => {}
+                Err(error) => {
+                    warnings.push(format!("无法安全读取主布局，已切换为只读：{error}"));
+                    read_only = true;
+                }
+            },
+            Ok(false) => {}
+            Err(error) => {
+                warnings.push(format!("无法检查主布局，已切换为只读：{error}"));
+                read_only = true;
             }
-        } else {
-            None
-        };
+        }
 
         let backup = self.backup_path();
-        if backup.exists() {
+        if backup.try_exists()? {
             match self.load_file(&backup) {
                 Ok(mut loaded) => {
-                    if let Some(issue) = primary_issue {
-                        warnings.push(issue.to_string());
-                    }
                     loaded.source = LoadSource::Backup;
+                    loaded.read_only = read_only;
                     loaded.warnings.extend(warnings);
                     loaded.warnings.push("已从布局备份恢复".to_owned());
                     return Ok(loaded);
                 }
+                Err(error @ (DomainError::Io(_) | DomainError::UnsupportedSchema(_))) => {
+                    warnings.push(format!("无法安全读取布局备份，已切换为只读：{error}"));
+                    read_only = true;
+                }
                 Err(error) => {
                     warnings.push(format!("backup layout is invalid: {error}"));
-                    self.backup_corrupt_file(&backup, "layout.bak.corrupt", &mut warnings);
+                    if let Err(error) =
+                        self.backup_corrupt_file(&backup, "layout.bak.corrupt", &mut warnings)
+                    {
+                        warnings.push(format!("无法保留布局备份，已切换为只读：{error}"));
+                        read_only = true;
+                    }
                 }
             }
-        }
-
-        if let Some(issue) = primary_issue {
-            warnings.push(issue.to_string());
         }
         Ok(LoadedLayout {
             layout: Layout::default(),
             source: LoadSource::Defaults,
-            read_only: false,
+            read_only,
             warnings,
         })
     }
@@ -242,7 +262,7 @@ impl LayoutStore {
             Ok(value) => value,
             Err(error) => {
                 warnings.push(format!("primary layout is not valid JSON: {error}"));
-                self.backup_corrupt_file(&self.path, "layout.corrupt", warnings);
+                self.backup_corrupt_file(&self.path, "layout.corrupt", warnings)?;
                 return Ok(None);
             }
         };
@@ -265,7 +285,7 @@ impl LayoutStore {
             Ok(layout) => layout,
             Err(error) => {
                 warnings.push(format!("primary layout failed schema validation: {error}"));
-                self.backup_corrupt_file(&self.path, "layout.corrupt", warnings);
+                self.backup_corrupt_file(&self.path, "layout.corrupt", warnings)?;
                 return Ok(None);
             }
         };
@@ -275,7 +295,7 @@ impl LayoutStore {
             warnings.push(format!(
                 "primary layout failed validation after normalization: {error}"
             ));
-            self.backup_corrupt_file(&self.path, "layout.corrupt", warnings);
+            self.backup_corrupt_file(&self.path, "layout.corrupt", warnings)?;
             return Ok(None);
         }
         normalized.warnings.append(warnings);
@@ -289,7 +309,15 @@ impl LayoutStore {
 
     fn load_file(&self, path: &Path) -> Result<LoadedLayout, DomainError> {
         let raw = fs::read_to_string(path)?;
-        let layout: Layout = serde_json::from_str(&raw)?;
+        let value: Value = serde_json::from_str(&raw)?;
+        if let Some(version) = value.get("schema_version").and_then(Value::as_u64)
+            && version > u64::from(crate::SCHEMA_VERSION)
+        {
+            return Err(DomainError::UnsupportedSchema(
+                u32::try_from(version).unwrap_or(u32::MAX),
+            ));
+        }
+        let layout: Layout = serde_json::from_value(value)?;
         if layout.schema_version != crate::SCHEMA_VERSION {
             return Err(DomainError::UnsupportedSchema(layout.schema_version));
         }
@@ -303,18 +331,17 @@ impl LayoutStore {
         })
     }
 
-    fn backup_corrupt_file(&self, source: &Path, prefix: &str, warnings: &mut Vec<String>) {
+    fn backup_corrupt_file(
+        &self,
+        source: &Path,
+        prefix: &str,
+        warnings: &mut Vec<String>,
+    ) -> Result<(), DomainError> {
         let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
-        match move_to_unique_backup(source, parent, prefix) {
-            Ok(backup) => {
-                warnings.push(format!("已备份损坏配置到 {}", backup.display()));
-                cleanup_old_backups(parent, prefix, MAX_CORRUPT_BACKUPS);
-            }
-            Err(error) => warnings.push(format!(
-                "failed to back up corrupt file '{}': {error}",
-                source.display()
-            )),
-        }
+        let backup = move_to_unique_backup(source, parent, prefix)?;
+        warnings.push(format!("已备份损坏配置到 {}", backup.display()));
+        cleanup_old_backups(parent, prefix, MAX_CORRUPT_BACKUPS);
+        Ok(())
     }
 
     fn copy_newer_backup(&self, warnings: &mut Vec<String>) {
@@ -353,6 +380,29 @@ impl TakeoverSessionStore {
         append_suffix(&self.path, ".tmp")
     }
 
+    /// Serialize takeover and restore transactions between the app and guard.
+    pub fn lock(&self) -> Result<File, DomainError> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(append_suffix(&self.path, ".lock"))?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20))
+                }
+                Err(error) => return Err(DomainError::Io(format!("session lock: {error}"))),
+            }
+        }
+    }
+
     pub fn save(&self, session: &TakeoverSession) -> Result<(), DomainError> {
         session.validate()?;
         let parent = self.path.parent().ok_or_else(|| {
@@ -374,8 +424,7 @@ impl TakeoverSessionStore {
     }
 
     pub fn load(&self) -> Result<Option<TakeoverSession>, DomainError> {
-        let temp = self.temp_path();
-        let _ = fs::remove_file(&temp);
+        // A concurrent writer may be preparing the next atomic replacement.
         match fs::read_to_string(&self.path) {
             Ok(raw) => {
                 let session: TakeoverSession = serde_json::from_str(&raw).map_err(|error| {
@@ -457,7 +506,7 @@ fn move_to_unique_backup(
                     "rename failed ({rename_error}); copy failed ({copy_error})"
                 ))
             })?;
-            let _ = fs::remove_file(source);
+            fs::remove_file(source)?;
             Ok(target)
         }
     }

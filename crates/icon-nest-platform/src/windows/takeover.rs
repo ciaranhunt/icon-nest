@@ -6,10 +6,10 @@ use std::process::{Command, Stdio};
 
 use icon_nest_domain::{TakeoverSession, TakeoverStatus, now_unix_ms};
 use windows::Win32::Foundation::{HWND, LPARAM};
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, FindWindowW, IsWindow, IsWindowVisible, SW_HIDE, SW_SHOWNOACTIVATE,
-    ShowWindow,
+    EnumWindows, FindWindowExW, GetClassNameW, GetShellWindow, GetWindowThreadProcessId, IsWindow,
+    IsWindowVisible, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow,
 };
 use windows::core::{PCWSTR, w};
 use windows_core::BOOL;
@@ -24,29 +24,55 @@ const SHELL_DEF_VIEW_CLASS: PCWSTR = w!("SHELLDLL_DefView");
 
 pub(super) fn begin_takeover(
     host: &WindowsDesktopHost,
-    _overlays: &[raw_window_handle::RawWindowHandle],
+    overlays: &[raw_window_handle::RawWindowHandle],
 ) -> Result<TakeoverHandle, PlatformError> {
     let mut state = host.lock_state();
-    if let Some(session) = state.session.as_ref()
-        && session.status.needs_restore()
+    if overlays.is_empty()
+        || overlays.iter().any(|&raw| {
+            super::desktop_window::raw_to_hwnd(raw).map_or(true, |hwnd| {
+                !state.overlays.contains(&(hwnd.0 as isize)) || !is_window(hwnd)
+            })
+        })
     {
-        rehide_current_desktop_icons(session.native_icons_were_visible)?;
-        return Ok(handle_for(session));
+        return Err(PlatformError::DesktopUnavailable("桌面画布尚未就绪".into()));
     }
-
-    let stale = host
-        .session_store()
-        .load()
-        .map_err(|error| PlatformError::MarkerWriteFailed(error.to_string()))?;
-    if stale
+    let _lock = host.session_store().lock()?;
+    let stored = host.session_store().load()?;
+    if let Some(session) = stored
         .as_ref()
-        .is_some_and(|session| session.status.needs_restore())
+        .filter(|session| session.status.needs_restore())
     {
-        let _ = restore_locked(host, &mut state)?;
+        if state
+            .session
+            .as_ref()
+            .is_some_and(|active| active.session_id == session.session_id)
+            && session.status == TakeoverStatus::Active
+        {
+            let mut current = session.clone();
+            let listview = find_desktop_listview()?;
+            if desktop_icons_enabled() && is_window_visible(listview) {
+                current.native_icons_were_visible = true;
+            }
+            current.desktop_listview_hwnd = Some(hwnd_key(listview));
+            current.transition(TakeoverStatus::ExplorerRestarting, now_unix_ms());
+            host.session_store().save(&current)?;
+            if let Err(error) = restore_visibility(false) {
+                mark_restore_failure(host, &mut current, &mut state);
+                return Err(error);
+            }
+            current.transition(TakeoverStatus::Active, now_unix_ms());
+            if let Err(error) = host.session_store().save(&current) {
+                restore_locked(host, &mut state)?;
+                return Err(PlatformError::MarkerWriteFailed(error.to_string()));
+            }
+            state.session = Some(current.clone());
+            return Ok(handle_for(&current));
+        }
+        restore_locked(host, &mut state)?;
     }
 
     let listview = find_desktop_listview()?;
-    let native_visible = is_window_visible(listview);
+    let native_visible = desktop_icons_enabled() && is_window_visible(listview);
     let mut session = TakeoverSession::new(std::process::id(), native_visible, now_unix_ms());
     session.desktop_listview_hwnd = Some(hwnd_key(listview));
     session.transition(TakeoverStatus::Preparing, now_unix_ms());
@@ -62,11 +88,11 @@ pub(super) fn begin_takeover(
         }
     };
     session.guard_pid = Some(guard_pid);
+    state.session = Some(session.clone());
 
     show_window(listview, SW_HIDE);
-    if is_window_visible(listview) {
-        let _ = terminate_process(guard_pid);
-        let _ = std::fs::remove_file(host.session_store().path());
+    if !is_window(listview) || is_window_visible(listview) {
+        restore_locked(host, &mut state)?;
         return Err(PlatformError::DesktopUnavailable(
             "could not hide the Explorer desktop icon layer".to_owned(),
         ));
@@ -74,16 +100,11 @@ pub(super) fn begin_takeover(
 
     session.transition(TakeoverStatus::Active, now_unix_ms());
     if let Err(error) = host.session_store().save(&session) {
-        if native_visible {
-            show_window(listview, SW_SHOWNOACTIVATE);
-        }
-        let _ = terminate_process(guard_pid);
-        let _ = std::fs::remove_file(host.session_store().path());
+        restore_locked(host, &mut state)?;
         return Err(PlatformError::MarkerWriteFailed(error.to_string()));
     }
 
     state.session = Some(session.clone());
-    state.guard_pid = Some(guard_pid);
     Ok(handle_for(&session))
 }
 
@@ -91,6 +112,7 @@ pub(super) fn restore_native_desktop(
     host: &WindowsDesktopHost,
 ) -> Result<RestoreResult, PlatformError> {
     let mut state = host.lock_state();
+    let _lock = host.session_store().lock()?;
     restore_locked(host, &mut state)
 }
 
@@ -98,13 +120,15 @@ fn restore_locked(
     host: &WindowsDesktopHost,
     state: &mut super::HostState,
 ) -> Result<RestoreResult, PlatformError> {
-    let stored = host
-        .session_store()
-        .load()
-        .map_err(|error| PlatformError::MarkerWriteFailed(error.to_string()))?;
-    let mut session = match state.session.clone().or(stored) {
-        Some(session) => session,
-        None => return Ok(RestoreResult::NothingToRestore),
+    let mut session = match host.session_store().load() {
+        Ok(Some(session)) => session,
+        result => match state.session.clone() {
+            Some(session) => session,
+            None => {
+                result?;
+                return Ok(RestoreResult::NothingToRestore);
+            }
+        },
     };
 
     if session.status == TakeoverStatus::Restored {
@@ -112,48 +136,12 @@ fn restore_locked(
         return Ok(RestoreResult::AlreadyRestored);
     }
 
-    let listview = match find_desktop_listview() {
-        Ok(hwnd) => hwnd,
-        Err(error) => {
-            if let Some(stored) = session.desktop_listview_hwnd {
-                let candidate = hwnd_from_key(stored);
-                if is_window(candidate) {
-                    candidate
-                } else {
-                    mark_restore_failure(host, &mut session, state);
-                    return Err(error);
-                }
-            } else {
-                mark_restore_failure(host, &mut session, state);
-                return Err(error);
-            }
-        }
-    };
-    if !is_window(listview) {
-        mark_restore_failure(host, &mut session, state);
-        return Err(PlatformError::DesktopUnavailable(
-            "Explorer desktop list view is not available for restore".to_owned(),
-        ));
-    }
-
     session.transition(TakeoverStatus::Restoring, now_unix_ms());
-    if let Err(error) = host.session_store().save(&session) {
-        state.session = Some(session);
-        return Err(PlatformError::MarkerWriteFailed(error.to_string()));
-    }
-
-    let target_command = if session.native_icons_were_visible {
-        SW_SHOWNOACTIVATE
-    } else {
-        SW_HIDE
-    };
-    show_window(listview, target_command);
-    let restored_visibility = is_window_visible(listview);
-    if restored_visibility != session.native_icons_were_visible {
+    // A full disk must not prevent the actual desktop from being restored.
+    let _ = host.session_store().save(&session);
+    if let Err(error) = restore_visibility(session.native_icons_were_visible) {
         mark_restore_failure(host, &mut session, state);
-        return Err(PlatformError::DesktopUnavailable(
-            "Explorer did not accept the requested native icon visibility".to_owned(),
-        ));
+        return Err(error);
     }
 
     session.transition(TakeoverStatus::Restored, now_unix_ms());
@@ -164,13 +152,6 @@ fn restore_locked(
         return Err(PlatformError::MarkerWriteFailed(error.to_string()));
     }
 
-    let guard_to_stop = state
-        .guard_pid
-        .or(session.guard_pid.filter(|pid| *pid != std::process::id()));
-    if let Some(pid) = guard_to_stop {
-        let _ = terminate_process(pid);
-    }
-    state.guard_pid = None;
     state.session = Some(session);
     Ok(RestoreResult::Restored)
 }
@@ -185,15 +166,16 @@ fn mark_restore_failure(
     state.session = Some(session.clone());
 }
 
-fn rehide_current_desktop_icons(native_icons_were_visible: bool) -> Result<(), PlatformError> {
+pub(super) fn restore_visibility(visible: bool) -> Result<RestoreResult, PlatformError> {
     let listview = find_desktop_listview()?;
-    show_window(listview, SW_HIDE);
-    if is_window_visible(listview) && native_icons_were_visible {
+    let visible = visible && desktop_icons_enabled();
+    show_window(listview, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+    if !is_window(listview) || is_window_visible(listview) != visible {
         return Err(PlatformError::DesktopUnavailable(
-            "could not hide Explorer desktop icons after reattach".to_owned(),
+            "无法确认桌面图标可见状态".into(),
         ));
     }
-    Ok(())
+    Ok(RestoreResult::Restored)
 }
 
 fn handle_for(session: &TakeoverSession) -> TakeoverHandle {
@@ -232,28 +214,17 @@ fn launch_guard(session_path: &std::path::Path) -> Result<u32, PlatformError> {
     Ok(child.id())
 }
 
-fn terminate_process(pid: u32) -> Result<(), PlatformError> {
-    // SAFETY: `OpenProcess` returns a handle owned by this function.
-    let handle = unsafe { OpenProcess(PROCESS_TERMINATE, false, pid) }
-        .map_err(|error| PlatformError::Io(format!("open guard process {pid}: {error}")))?;
-    // SAFETY: Terminating the recovery guard is best effort after the session
-    // has already been durably marked restored.
-    let result = unsafe { TerminateProcess(handle, 0) }
-        .map_err(|error| PlatformError::Io(format!("stop guard process {pid}: {error}")));
-    // SAFETY: Balances `OpenProcess`.
-    unsafe {
-        let _ = windows::Win32::Foundation::CloseHandle(handle);
-    }
-    result
-}
-
 pub(super) fn find_desktop_listview() -> Result<HWND, PlatformError> {
-    if let Ok(progman) = unsafe { FindWindowW(w!("Progman"), PCWSTR::null()) }
-        && let Some(listview) = find_listview_under(progman)
-    {
-        return Ok(listview);
+    // SAFETY: GetShellWindow returns the shell's desktop window or NULL.
+    let shell = unsafe { GetShellWindow() };
+    if shell.0.is_null() {
+        return Err(PlatformError::DesktopUnavailable(
+            "Explorer 尚未就绪".into(),
+        ));
     }
-
+    if let Some(view) = find_listview_under(shell) {
+        return Ok(view);
+    }
     let mut found: isize = 0;
     // SAFETY: The callback writes a HWND value into `found`; the callback stops
     // enumeration after the first match.
@@ -271,12 +242,36 @@ pub(super) fn find_desktop_listview() -> Result<HWND, PlatformError> {
     ))
 }
 
+/// Query Explorer's preference, not the list view hidden by our own takeover.
+pub(super) fn desktop_icons_enabled() -> bool {
+    use windows::Win32::UI::Shell::{SHELLFLAGSTATE, SHGetSettings, SSF_HIDEICONS};
+    let mut flags = SHELLFLAGSTATE::default();
+    // SAFETY: The output buffer is a valid SHELLFLAGSTATE; this API only reads.
+    unsafe { SHGetSettings(&mut flags, SSF_HIDEICONS.0) };
+    // fHideIcons is bit 12 of SHELLFLAGSTATE (not the SSF mask value).
+    flags._bitfield & (1 << 12) == 0
+}
+
 pub(super) fn desktop_listview_key() -> Option<u64> {
     find_desktop_listview().ok().map(hwnd_key)
 }
 
 unsafe extern "system" fn find_listview_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    if let Some(listview) = find_listview_under(hwnd) {
+    let mut class = [0u16; 32];
+    let mut owner = 0;
+    let mut shell_owner = 0;
+    // SAFETY: EnumWindows supplies the window and each output buffer is live.
+    unsafe {
+        GetClassNameW(hwnd, &mut class);
+        GetWindowThreadProcessId(hwnd, Some(&mut owner));
+        GetWindowThreadProcessId(GetShellWindow(), Some(&mut shell_owner));
+    }
+    let class = String::from_utf16_lossy(&class);
+    if owner != 0
+        && owner == shell_owner
+        && matches!(class.trim_end_matches('\0'), "WorkerW" | "Progman")
+        && let Some(listview) = find_listview_under(hwnd)
+    {
         // SAFETY: `lparam` points to the stack slot in `find_desktop_listview`.
         unsafe {
             *(lparam.0 as *mut isize) = listview.0 as isize;
@@ -313,8 +308,4 @@ fn is_window_visible(hwnd: HWND) -> bool {
 
 fn hwnd_key(hwnd: HWND) -> u64 {
     hwnd.0 as usize as u64
-}
-
-fn hwnd_from_key(value: u64) -> HWND {
-    HWND(value as usize as *mut c_void)
 }

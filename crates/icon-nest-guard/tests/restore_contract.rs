@@ -146,7 +146,7 @@ fn restore_writes_restoring_then_restored_for_active_session() {
     .unwrap();
     assert_eq!(
         outcome,
-        GuardRestoreOutcome::Restored(RestoreResult::NothingToRestore)
+        GuardRestoreOutcome::Restored(RestoreResult::Restored)
     );
     let final_session = store.load().unwrap().unwrap();
     assert_eq!(final_session.status, TakeoverStatus::Restored);
@@ -154,7 +154,7 @@ fn restore_writes_restoring_then_restored_for_active_session() {
     assert!(
         host.calls()
             .iter()
-            .any(|call| call == "restore_native_desktop")
+            .any(|call| call == "restore_session_visibility:true")
     );
     let _ = fs::remove_dir_all(root);
 }
@@ -186,7 +186,7 @@ fn restore_retries_retryable_errors_then_succeeds() {
     clearer.join().unwrap();
     assert_eq!(
         outcome,
-        GuardRestoreOutcome::Restored(RestoreResult::NothingToRestore)
+        GuardRestoreOutcome::Restored(RestoreResult::Restored)
     );
     assert_eq!(
         store.load().unwrap().unwrap().status,
@@ -240,6 +240,26 @@ fn restore_preserves_native_hidden_preference_in_session() {
     .unwrap();
     let persisted = store.load().unwrap().unwrap();
     assert!(!persisted.native_icons_were_visible);
+    assert_eq!(host.calls(), ["restore_session_visibility:false"]);
     assert_eq!(persisted.status, TakeoverStatus::Restored);
     let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn delayed_watchdog_leaves_new_session_untouched() {
+    let (root, file) = temp_session_file("superseded");
+    let store = TakeoverSessionStore::new(&file);
+    let host = MockDesktopHost::new();
+    let mut active = session(TakeoverStatus::Active, true);
+    active.guard_pid = Some(std::process::id() + 1);
+    store.save(&active).unwrap();
+    for pid in [active.main_pid, active.main_pid + 1] {
+        assert_eq!(
+            icon_nest_guard::run_watchdog(&host, pid, &file, RestorePolicy::default()).unwrap(),
+            GuardRestoreOutcome::Superseded
+        );
+        assert_eq!(store.load().unwrap().as_ref(), Some(&active));
+    }
+    assert!(host.calls().is_empty());
+    fs::remove_dir_all(root).unwrap();
 }

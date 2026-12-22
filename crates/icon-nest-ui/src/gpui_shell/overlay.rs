@@ -379,12 +379,7 @@ impl OverlayView {
         let palette = ThemePalette::default();
         let text_color = readable_text_color(appearance, palette);
         let items = shell.bridge.state.items_in_fence(fence.id);
-        let scroll = shell
-            .scroll_offsets
-            .get(&fence.id)
-            .copied()
-            .unwrap_or(0.0)
-            .clamp(0.0, shell.max_scroll_for(fence));
+        let scroll = shell.scroll_for(fence);
         let focused = shell.controller.focus == FocusTarget::Fence(fence.id);
         let hovered = shell.hovered_fence == Some(fence.id)
             || matches!(
@@ -578,50 +573,51 @@ impl OverlayView {
         metrics: ThemeMetrics,
         work_area: LogicalRect,
     ) {
-        match &shell.controller.interaction {
-            DesktopInteraction::CreatingFence {
-                origin,
-                current,
-                started,
-                ..
-            } if *started => {
-                let rect = metrics.selection_rect(*origin, *current);
-                children.push(
-                    div()
-                        .absolute()
-                        .left(px(rect.x))
-                        .top(px(rect.y))
-                        .w(px(rect.width))
-                        .h(px(rect.height))
-                        .rounded(px(4.0))
-                        .bg(rgba(ThemePalette::default().selection_fill))
-                        .border_1()
-                        .border_color(rgba(ThemePalette::default().selection_border))
-                        .into_any_element(),
-                );
+        if shell.interaction_monitor.as_ref() == Some(&self.monitor_key) {
+            match &shell.controller.interaction {
+                DesktopInteraction::CreatingFence {
+                    origin,
+                    current,
+                    started,
+                    ..
+                } if *started => {
+                    let rect = metrics.selection_rect(*origin, *current);
+                    children.push(
+                        div()
+                            .absolute()
+                            .left(px(rect.x))
+                            .top(px(rect.y))
+                            .w(px(rect.width))
+                            .h(px(rect.height))
+                            .rounded(px(4.0))
+                            .bg(rgba(ThemePalette::default().selection_fill))
+                            .border_1()
+                            .border_color(rgba(ThemePalette::default().selection_border))
+                            .into_any_element(),
+                    );
+                }
+                DesktopInteraction::Selecting(selection) if selection.is_active() => {
+                    let rect = selection.rect(metrics);
+                    children.push(
+                        div()
+                            .absolute()
+                            .left(px(rect.x))
+                            .top(px(rect.y))
+                            .w(px(rect.width))
+                            .h(px(rect.height))
+                            .rounded(px(2.0))
+                            .bg(rgba(ThemePalette::default().selection_fill))
+                            .border_1()
+                            .border_color(rgba(ThemePalette::default().selection_border))
+                            .into_any_element(),
+                    );
+                }
+                DesktopInteraction::Dragging(drag) if drag.started => {
+                    self.append_drag_preview(children, shell, drag, work_area);
+                }
+                _ => {}
             }
-            DesktopInteraction::Selecting(selection) if selection.is_active() => {
-                let rect = selection.rect(metrics);
-                children.push(
-                    div()
-                        .absolute()
-                        .left(px(rect.x))
-                        .top(px(rect.y))
-                        .w(px(rect.width))
-                        .h(px(rect.height))
-                        .rounded(px(2.0))
-                        .bg(rgba(ThemePalette::default().selection_fill))
-                        .border_1()
-                        .border_color(rgba(ThemePalette::default().selection_border))
-                        .into_any_element(),
-                );
-            }
-            DesktopInteraction::Dragging(drag) if drag.started => {
-                self.append_drag_preview(children, shell, drag, work_area);
-            }
-            _ => {}
         }
-
         if shell
             .external_drag_monitor
             .as_deref()
@@ -674,7 +670,7 @@ impl OverlayView {
         {
             let count = shell.bridge.state.items_in_fence(fence.id).len();
             let insert_index = drag.insert_index.unwrap_or(count).min(count);
-            let scroll = shell.scroll_offsets.get(&fence.id).copied().unwrap_or(0.0);
+            let scroll = shell.scroll_for(fence);
             let line = drop_insert_line(fence, insert_index, count, scroll);
             let content_top = fence.origin.y + TITLE_BAR_HEIGHT + 4.0;
             let content_bottom = fence.origin.y + fence.size.height - 4.0;
@@ -790,7 +786,7 @@ impl OverlayView {
         let metrics = monitor_metrics(shell, &self.monitor_key);
 
         if let Some(draft) = shell.rename_draft.as_ref()
-            && rename_editor_rect(shell, draft, metrics)
+            && rename_editor_rect(shell, draft, metrics, &self.monitor_key)
                 .is_some_and(|rect| rect.contains_point(point))
         {
             return HoverResult {
@@ -1128,7 +1124,7 @@ impl OverlayView {
                 shell
                     .rename_draft
                     .as_ref()
-                    .and_then(|draft| rename_editor_rect(shell, draft, metrics))
+                    .and_then(|draft| rename_editor_rect(shell, draft, metrics, &self.monitor_key))
                     .is_some_and(|rect| rect.contains_point(point))
             };
             if inside_editor {
@@ -1167,6 +1163,7 @@ impl OverlayView {
 
         self.press_ctrl = event.modifiers.control;
         self.shell.update(cx, |shell, cx| {
+            shell.interaction_monitor = Some(monitor_key.clone());
             handle_canvas_left_down(
                 shell,
                 &monitor_key,
@@ -1266,6 +1263,7 @@ impl OverlayView {
         }
 
         let cursor = self.shell.update(cx, |shell, cx| {
+            shell.interaction_monitor = Some(monitor_key.clone());
             shell.controller.update_pointer(point);
             let interaction_cursor = match &shell.controller.interaction {
                 DesktopInteraction::Dragging(drag) if drag.started => {
@@ -1363,6 +1361,7 @@ impl OverlayView {
                 });
             } else {
                 self.shell.update(cx, |shell, cx| {
+                    shell.interaction_monitor = Some(monitor_key.clone());
                     shell.controller.update_pointer(point);
                     shell.controller.interaction = DesktopInteraction::Idle;
                     shell.pending_click_select = None;
@@ -1374,6 +1373,7 @@ impl OverlayView {
             DesktopInteraction::Idle
         ) {
             self.shell.update(cx, |shell, _cx| {
+                shell.interaction_monitor = Some(monitor_key.clone());
                 shell.controller.update_pointer(point);
             });
         }
@@ -1392,6 +1392,7 @@ impl OverlayView {
         let press_ctrl = self.press_ctrl;
 
         self.shell.update(cx, |shell, cx| {
+            shell.interaction_monitor = Some(monitor_key.clone());
             shell.controller.update_pointer(point);
             let release = match &shell.controller.interaction {
                 DesktopInteraction::CreatingFence { .. } | DesktopInteraction::Selecting(_) => {
@@ -1601,7 +1602,7 @@ impl OverlayView {
             if key == "enter" {
                 let ids = shell.controller.selection.ids();
                 if !ids.is_empty() {
-                    let _ = shell.bridge.dispatch(DomainCommand::OpenItems { ids });
+                    shell.dispatch_shell(DomainCommand::OpenItems { ids }, cx);
                     shell.after_change(cx);
                 }
                 return;
@@ -1618,7 +1619,7 @@ impl OverlayView {
             if key == "delete" {
                 let ids = shell.controller.selection.ids();
                 if !ids.is_empty() {
-                    let _ = shell.bridge.dispatch(DomainCommand::DeleteItems { ids });
+                    shell.dispatch_shell(DomainCommand::DeleteItems { ids }, cx);
                     shell.after_change(cx);
                 }
                 return;
@@ -1695,7 +1696,7 @@ impl OverlayView {
             let Some(rect) = shell
                 .rename_draft
                 .as_ref()
-                .and_then(|draft| rename_editor_rect(shell, draft, metrics))
+                .and_then(|draft| rename_editor_rect(shell, draft, metrics, &self.monitor_key))
             else {
                 return;
             };
@@ -1825,7 +1826,7 @@ impl gpui::EntityInputHandler for OverlayView {
         let shell = self.shell.read(cx);
         let draft = shell.rename_draft.as_ref()?;
         let metrics = monitor_metrics(shell, &self.monitor_key);
-        let rect = rename_editor_rect(shell, draft, metrics)?;
+        let rect = rename_editor_rect(shell, draft, metrics, &self.monitor_key)?;
         let len = utf16_len(&draft.text).max(1);
         let ratio = range_utf16.start.min(len) as f32 / len as f32;
         let x = (rect.x + rect.width * ratio).clamp(rect.x, rect.right());
@@ -1844,7 +1845,7 @@ impl gpui::EntityInputHandler for OverlayView {
         let shell = self.shell.read(cx);
         let draft = shell.rename_draft.as_ref()?;
         let metrics = monitor_metrics(shell, &self.monitor_key);
-        let rect = rename_editor_rect(shell, draft, metrics)?;
+        let rect = rename_editor_rect(shell, draft, metrics, &self.monitor_key)?;
         let local_x = point.x.as_f32() - rect.x;
         Some(utf16_index_for_x(&draft.text, rect.width, local_x))
     }
@@ -1944,7 +1945,7 @@ fn fence_item_layouts(shell: &AppShell, fence: &Fence) -> Vec<(ItemId, LogicalRe
     if fence.collapsed {
         return Vec::new();
     }
-    let scroll = shell.scroll_offsets.get(&fence.id).copied().unwrap_or(0.0);
+    let scroll = shell.scroll_for(fence);
     let content_top = fence.origin.y + TITLE_BAR_HEIGHT;
     let content_bottom = fence.origin.y + fence.size.height;
     let mut rects = Vec::new();
@@ -2178,9 +2179,7 @@ fn handle_canvas_left_down(
                 shell.controller.selection.select_only(item_id.clone());
                 shell.controller.interaction = DesktopInteraction::Idle;
                 shell.sync_selection();
-                let _ = shell
-                    .bridge
-                    .dispatch(DomainCommand::OpenItems { ids: vec![item_id] });
+                shell.dispatch_shell(DomainCommand::OpenItems { ids: vec![item_id] }, cx);
                 shell.after_change(cx);
                 return;
             }
@@ -2358,15 +2357,11 @@ fn complete_internal_drop(
                     text(TextKey::LockedFenceHint),
                 ));
             } else {
-                for (offset, item_id) in item_ids.iter().enumerate() {
-                    let order =
-                        u32::try_from(insert_index.saturating_add(offset)).unwrap_or(u32::MAX);
-                    let _ = shell.bridge.dispatch(DomainCommand::AssignItem {
-                        item_id: item_id.clone(),
-                        fence_id,
-                        order: Some(order),
-                    });
-                }
+                let _ = shell.bridge.dispatch(DomainCommand::AssignItems {
+                    ids: item_ids.to_vec(),
+                    fence_id,
+                    order: Some(insert_index as u32),
+                });
             }
         }
         DropTarget::Free {
@@ -2904,6 +2899,20 @@ fn render_icon_cell_in_parent(
         .justify_center()
         .child(icon);
 
+    if let Some(draft) = &shell.rename_draft
+        && matches!(&draft.target, RenameTarget::Item(id) if id == &item.id)
+    {
+        let editor = div()
+            .absolute()
+            .left(px(2.0))
+            .top(px(54.0))
+            .child(render_rename_editor(
+                draft,
+                ICON_CELL_WIDTH - 4.0,
+                text_color,
+            ));
+        return cell.child(icon_box).child(editor).into_any_element();
+    }
     let label = item.effective_display_name();
     let lines = crate::icon_view::truncated_label_lines(&label);
     let mut label_box = div()
@@ -3011,6 +3020,7 @@ fn rename_editor_rect(
     shell: &AppShell,
     draft: &RenameDraft,
     metrics: ThemeMetrics,
+    monitor_key: &str,
 ) -> Option<LogicalRect> {
     match &draft.target {
         RenameTarget::Fence(fence_id) => {
@@ -3020,15 +3030,15 @@ fn rename_editor_rect(
                 .layout
                 .fences
                 .iter()
-                .find(|fence| fence.id == *fence_id)?;
+                .find(|fence| fence.id == *fence_id && fence.monitor_key == monitor_key)?;
             let rect = fence_visual_rect(fence.origin, fence.size, fence.collapsed, metrics);
             let width = (rect.width - 96.0).clamp(90.0, 280.0);
             Some(LogicalRect::new(rect.x + 10.0, rect.y + 5.0, width, 26.0))
         }
         RenameTarget::Item(item_id) => {
-            let monitor_key =
-                shell.item_monitor_key(item_id, shell.primary_monitor_key().as_deref());
-            if monitor_key != shell.primary_monitor_key().unwrap_or_default() {
+            if shell.item_monitor_key(item_id, shell.primary_monitor_key().as_deref())
+                != monitor_key
+            {
                 return None;
             }
             let rect = if let Some(fence) = shell
@@ -3054,7 +3064,7 @@ fn rename_editor_rect(
                     .map(|(_, rect)| rect)?
             } else {
                 shell
-                    .free_item_layouts(&monitor_key)
+                    .free_item_layouts(monitor_key)
                     .into_iter()
                     .find(|(id, _)| id == item_id)
                     .map(|(_, rect)| rect)?
@@ -3063,7 +3073,7 @@ fn rename_editor_rect(
                 rect.x + 2.0,
                 rect.y + 54.0,
                 ICON_CELL_WIDTH - 4.0,
-                36.0,
+                26.0,
             ))
         }
     }
@@ -3401,6 +3411,8 @@ fn render_appearance_panel(
             .child(format!("外观 · {fence_name}")),
     );
 
+    // Child positions are relative to the panel; hit tests use window coordinates.
+    let panel = LogicalRect::from_size(panel.width, panel.height);
     root = root.child(panel_label(panel, 42.0, 16.0, "背景颜色"));
     for (index, rgb) in COLOR_SWATCHES.iter().enumerate() {
         let rect = appearance_control_rect(panel, AppearanceControl::Swatch(index));

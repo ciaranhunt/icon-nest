@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use async_channel::{TrySendError, bounded};
+use async_channel::bounded;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
 use tray_icon::{Icon, TrayIconBuilder};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
@@ -53,12 +53,7 @@ fn run_tray_thread(
         let Some(action) = action_from_code(&event.id.0) else {
             return;
         };
-        match sender.try_send(TrayEvent::Action(action)) {
-            Ok(()) | Err(TrySendError::Closed(_)) => {}
-            Err(TrySendError::Full(_)) => {
-                let _ = sender.try_send(TrayEvent::Action(action));
-            }
-        }
+        let _ = sender.send_blocking(TrayEvent::Action(action));
     })));
 
     let menu = Menu::new();
@@ -97,13 +92,15 @@ fn run_tray_thread(
     };
     // SAFETY: Returns the OS thread ID for the dedicated tray message loop.
     let thread_id = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
-    let _ = ready_tx.send(Ok(thread_id));
+    if ready_tx.send(Ok(thread_id)).is_err() {
+        return;
+    }
 
     let mut message = MSG::default();
     loop {
         // SAFETY: The message structure is writable and bound to this thread.
         let status = unsafe { GetMessageW(&mut message, None, 0, 0) };
-        if !status.as_bool() {
+        if status.0 <= 0 {
             break;
         }
         // SAFETY: Standard Win32 translation and dispatch.

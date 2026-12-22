@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::thread;
 use std::time::Duration;
 
-use async_channel::{Sender, TrySendError};
+use async_channel::Sender;
 use icon_nest_domain::{DesktopEvent, DesktopItem, ItemRename, ItemsChanged, MonitorSnapshot};
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Storage::FileSystem::{
@@ -28,12 +28,18 @@ pub(super) fn spawn(sender: Sender<DesktopEvent>) {
 }
 
 fn watch_loop(sender: Sender<DesktopEvent>) {
+    let mut icons_enabled = takeover::desktop_icons_enabled();
     let mut last_listview = takeover::desktop_listview_key();
     let mut last_items: Option<BTreeMap<String, DesktopItem>> = None;
     let mut last_file_ids: HashMap<String, Option<FileIdentity>> = HashMap::new();
     let mut last_monitors: Option<Vec<MonitorSnapshot>> = None;
 
-    loop {
+    while !sender.is_closed() {
+        let visible = takeover::desktop_icons_enabled();
+        if visible != icons_enabled {
+            emit(&sender, DesktopEvent::DesktopVisibilityChanged { visible });
+            icons_enabled = visible;
+        }
         let current_listview = takeover::desktop_listview_key();
         if current_listview.is_some() && current_listview != last_listview {
             emit(&sender, DesktopEvent::ExplorerRestarted);
@@ -52,7 +58,7 @@ fn watch_loop(sender: Sender<DesktopEvent>) {
             last_monitors = Some(current_monitors);
         }
 
-        if let Ok(items) = shell_items::enumerate_desktop_items() {
+        if let Ok(items) = super::workers::shell(5, shell_items::enumerate_desktop_items) {
             let current: BTreeMap<String, DesktopItem> = items
                 .into_iter()
                 .map(|item| (item.id.clone(), item))
@@ -66,6 +72,10 @@ fn watch_loop(sender: Sender<DesktopEvent>) {
                 if !changes.is_empty() {
                     emit(&sender, DesktopEvent::ItemsChanged(changes));
                 }
+            }
+            if last_items.is_none() {
+                // Reconcile mutations between the initial scan and watcher startup.
+                emit(&sender, DesktopEvent::SnapshotInvalidated);
             }
             last_items = Some(current);
             last_file_ids = current_file_ids;
@@ -126,7 +136,7 @@ fn diff_items(
 }
 
 fn file_identity(parsing_name: &str) -> Option<FileIdentity> {
-    if parsing_name.is_empty() {
+    if !std::path::Path::new(parsing_name).is_absolute() {
         return None;
     }
     let wide: Vec<u16> = parsing_name
@@ -143,7 +153,8 @@ fn file_identity(parsing_name: &str) -> Option<FileIdentity> {
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             None,
             OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_BACKUP_SEMANTICS
+                | windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
             None,
         )
     }
@@ -157,14 +168,13 @@ fn file_identity(parsing_name: &str) -> Option<FileIdentity> {
         let _ = CloseHandle(handle);
     }
     read_result.ok()?;
-    Some((
-        info.dwVolumeSerialNumber,
-        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
-    ))
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    // Several hard links share an index, so a rename cannot be inferred.
+    (index != 0 && info.nNumberOfLinks == 1).then_some((info.dwVolumeSerialNumber, index))
 }
 
 fn emit(sender: &Sender<DesktopEvent>, event: DesktopEvent) {
-    if let Err(TrySendError::Full(_)) = sender.try_send(event) {
-        let _ = sender.try_send(DesktopEvent::SnapshotInvalidated);
-    }
+    // This dedicated producer may wait for capacity. Retrying try_send into
+    // the same full queue would silently lose even the invalidation event.
+    let _ = sender.send_blocking(event);
 }

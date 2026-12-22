@@ -78,7 +78,7 @@ impl AppState {
     pub fn apply(&mut self, command: DomainCommand) -> Result<Vec<DomainEffect>, DomainError> {
         if self.read_only && command_mutates_layout(&command) {
             return Err(DomainError::InvalidLayout(
-                "layout is read-only because it was created by a newer schema".to_owned(),
+                "当前布局为只读，无法保存更改".to_owned(),
             ));
         }
         let mut effects = Vec::new();
@@ -147,6 +147,17 @@ impl AppState {
                 }
                 self.mark_dirty(&mut effects);
             }
+            DomainCommand::AssignItems {
+                ids,
+                fence_id,
+                order,
+            } => {
+                if let Some(missing) = ids.iter().find(|id| !self.items.contains_key(*id)) {
+                    return Err(DomainError::ItemNotFound(missing.clone()));
+                }
+                crate::layout_engine::assign_items(&mut self.layout, &ids, fence_id, order)?;
+                self.mark_dirty(&mut effects);
+            }
             DomainCommand::AssignItem {
                 item_id,
                 fence_id,
@@ -174,6 +185,23 @@ impl AppState {
             } => {
                 move_free_item(&mut self.layout, &item_id, &monitor_key, position)?;
                 self.mark_dirty(&mut effects);
+            }
+            DomainCommand::RemoveItemsFromFences { ids } => {
+                // Apply to a draft so any locked source aborts the whole selection.
+                let mut layout = self.layout.clone();
+                for id in ids {
+                    if layout
+                        .assignments
+                        .iter()
+                        .any(|a| a.item_id == id && a.fence_id.is_some())
+                    {
+                        remove_item_from_fence(&mut layout, &id, None, None)?;
+                    }
+                }
+                if layout != self.layout {
+                    self.layout = layout;
+                    self.mark_dirty(&mut effects);
+                }
             }
             DomainCommand::RemoveItemFromFence {
                 item_id,
@@ -238,49 +266,19 @@ impl AppState {
     pub fn apply_desktop_event(&mut self, event: DesktopEvent, effects: &mut Vec<DomainEffect>) {
         match event {
             DesktopEvent::ItemsChanged(changed) => {
-                for item in changed.added {
-                    let id = item.id.clone();
-                    self.items.insert(id.clone(), item);
-                    if !self
-                        .layout
-                        .assignments
-                        .iter()
-                        .any(|assignment| assignment.item_id == id)
-                    {
-                        let primary = crate::layout::primary_monitor(&self.layout.monitors)
-                            .map(|monitor| monitor.key.clone())
-                            .or_else(|| {
-                                self.layout
-                                    .fences
-                                    .first()
-                                    .map(|fence| fence.monitor_key.clone())
-                            })
-                            .unwrap_or_else(|| "primary".to_owned());
-                        let order = self
-                            .layout
-                            .assignments
-                            .iter()
-                            .filter(|assignment| assignment.fence_id.is_none())
-                            .map(|assignment| assignment.order)
-                            .max()
-                            .map_or(0, |order| order.saturating_add(1));
-                        self.layout.assignments.push(ItemAssignment::free(
-                            id,
-                            Some(primary),
-                            order,
-                            None,
-                        ));
-                        self.mark_dirty(effects);
-                    }
+                for id in &changed.removed {
+                    self.items.remove(id);
                 }
-                for item in changed.updated {
+                if !changed.removed.is_empty()
+                    && delete_items_assignments(&mut self.layout, &changed.removed) > 0
+                {
+                    self.mark_dirty(effects);
+                }
+                if ensure_free_assignments(&mut self.layout, &changed.added) > 0 {
+                    self.mark_dirty(effects);
+                }
+                for item in changed.added.into_iter().chain(changed.updated) {
                     self.items.insert(item.id.clone(), item);
-                }
-                for item_id in changed.removed {
-                    self.items.remove(&item_id);
-                    if delete_items_assignments(&mut self.layout, &[item_id]) > 0 {
-                        self.mark_dirty(effects);
-                    }
                 }
                 for rename in changed.renamed {
                     self.items.remove(&rename.old_id);
@@ -333,14 +331,11 @@ impl AppState {
     ) -> Vec<DomainEffect> {
         let mut effects = Vec::new();
         let ids: Vec<ItemId> = items.iter().map(|item| item.id.clone()).collect();
+        let added = ensure_free_assignments(&mut self.layout, &items);
         self.items = items
             .into_iter()
             .map(|item| (item.id.clone(), item))
             .collect();
-        let added = ensure_free_assignments(
-            &mut self.layout,
-            &self.items.values().cloned().collect::<Vec<_>>(),
-        );
         let removed = prune_assignments_after_full_enumeration(&mut self.layout, &ids);
         if added > 0 || removed > 0 {
             self.mark_dirty(&mut effects);

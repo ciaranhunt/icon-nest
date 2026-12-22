@@ -348,7 +348,7 @@ fn normalize_free_position(
     let Some(work_area) = work_area else {
         return Some(position);
     };
-    let clamped = clamp_origin(position, Default::default(), work_area);
+    let clamped = clamp_origin(position, crate::geometry::ICON_CELL_SIZE, work_area);
     if clamped != position {
         warnings.push(format!(
             "clamped free position for item '{item_id}' into its monitor work area"
@@ -357,7 +357,7 @@ fn normalize_free_position(
     Some(clamped)
 }
 
-fn normalize_group_orders(assignments: &mut [ItemAssignment]) {
+pub(crate) fn normalize_group_orders(assignments: &mut [ItemAssignment]) {
     let mut groups: BTreeMap<(Option<Uuid>, Option<String>), Vec<usize>> = BTreeMap::new();
     for (index, assignment) in assignments.iter().enumerate() {
         let key = if let Some(fence_id) = assignment.fence_id {

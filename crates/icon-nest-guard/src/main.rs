@@ -41,6 +41,7 @@ fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(error) => {
+                    icon_nest_platform::diagnostics::Failure::Watchdog.record();
                     eprintln!("恢复失败：{error}");
                     ExitCode::from(1)
                 }
@@ -56,6 +57,7 @@ fn run_restore(host: &dyn icon_nest_platform::DesktopHost, session_file: &Path) 
             ExitCode::SUCCESS
         }
         Err(error) => {
+            icon_nest_platform::diagnostics::Failure::Restore.record();
             eprintln!("恢复失败：{error}");
             ExitCode::from(1)
         }

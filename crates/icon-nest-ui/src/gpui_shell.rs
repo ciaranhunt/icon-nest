@@ -7,8 +7,10 @@
 
 mod overlay;
 
+use crate::rename::{
+    RenameDraft, RenameTarget, normalize_utf16_index, utf16_len, utf16_to_byte_index,
+};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -22,7 +24,7 @@ use gpui::{
 };
 use icon_nest_domain::{
     DEFAULT_FENCE_HEIGHT, DEFAULT_FENCE_NAME, DEFAULT_FENCE_WIDTH, DesktopEvent, DesktopItem,
-    DomainCommand, FENCE_PADDING, Fence, FenceAppearance, FenceId, ICON_CELL_HEIGHT,
+    DomainCommand, DomainEffect, FENCE_PADDING, Fence, FenceAppearance, FenceId, ICON_CELL_HEIGHT,
     ICON_CELL_WIDTH, ItemId, LayoutStore, LoadedLayout, LogicalPoint, LogicalRect, LogicalSize,
     MonitorSnapshot, TITLE_BAR_HEIGHT, clamp_origin, clamp_size, icon_grid_content_height,
 };
@@ -60,6 +62,12 @@ pub fn run(
 ) -> LaunchOutcome {
     let warnings = loaded.warnings.clone();
     let mut bridge = bridge_from_loaded(loaded, host);
+    if icon_nest_platform::running_elevated() {
+        bridge.push_toast(Toast::new(
+            ToastKind::Warning,
+            "当前以管理员权限运行，可能无法与资源管理器拖放。请以普通用户身份启动。",
+        ));
+    }
     for warning in warnings {
         bridge.push_toast(Toast::new(ToastKind::Warning, warning));
     }
@@ -106,7 +114,10 @@ fn refresh_with_retry(bridge: &mut UiBridge) -> Result<(), String> {
                     &error,
                     BridgeError::Platform(platform_error) if platform_error.is_retryable()
                 );
-                if !retryable || attempt + 1 >= STARTUP_REFRESH_ATTEMPTS {
+                if !retryable
+                    || matches!(error, BridgeError::Platform(PlatformError::Timeout(_)))
+                    || attempt + 1 >= STARTUP_REFRESH_ATTEMPTS
+                {
                     return Err(bridge_error_message(&error));
                 }
                 std::thread::sleep(STARTUP_REFRESH_DELAY);
@@ -120,258 +131,6 @@ fn bridge_error_message(error: &BridgeError) -> String {
     match error {
         BridgeError::Domain(message) => message.clone(),
         BridgeError::Platform(platform_error) => platform_error_message(platform_error),
-    }
-}
-
-fn utf16_len(value: &str) -> usize {
-    value.encode_utf16().count()
-}
-
-fn normalize_utf16_index(value: &str, index: usize) -> usize {
-    let target = index.min(utf16_len(value));
-    let mut units = 0;
-    for character in value.chars() {
-        let next = units + character.len_utf16();
-        if next > target {
-            break;
-        }
-        units = next;
-    }
-    units
-}
-
-fn utf16_to_byte_index(value: &str, index: usize) -> usize {
-    let target = normalize_utf16_index(value, index);
-    let mut units = 0;
-    for (byte_index, character) in value.char_indices() {
-        if units >= target {
-            return byte_index;
-        }
-        units += character.len_utf16();
-    }
-    value.len()
-}
-
-fn byte_to_utf16_index(value: &str, index: usize) -> usize {
-    let mut byte_index = index.min(value.len());
-    while !value.is_char_boundary(byte_index) {
-        byte_index = byte_index.saturating_sub(1);
-    }
-    utf16_len(&value[..byte_index])
-}
-
-fn previous_utf16_boundary(value: &str, index: usize) -> usize {
-    let target = normalize_utf16_index(value, index);
-    let mut units = 0;
-    for character in value.chars() {
-        let next = units + character.len_utf16();
-        if next >= target {
-            return units;
-        }
-        units = next;
-    }
-    units
-}
-
-fn next_utf16_boundary(value: &str, index: usize) -> usize {
-    let target = normalize_utf16_index(value, index);
-    let mut units = 0;
-    for character in value.chars() {
-        let next = units + character.len_utf16();
-        if next > target {
-            return next;
-        }
-        units = next;
-    }
-    units
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum RenameTarget {
-    Fence(FenceId),
-    Item(ItemId),
-}
-
-#[derive(Debug, Clone)]
-struct RenameDraft {
-    target: RenameTarget,
-    text: String,
-    placeholder: String,
-    replace_on_type: bool,
-    is_new_fence: bool,
-    anchor: usize,
-    head: usize,
-    marked_range: Option<Range<usize>>,
-}
-
-impl RenameDraft {
-    fn new(
-        target: RenameTarget,
-        text: String,
-        placeholder: String,
-        replace_on_type: bool,
-        is_new_fence: bool,
-    ) -> Self {
-        let end = utf16_len(&text);
-        Self {
-            target,
-            text,
-            placeholder,
-            replace_on_type,
-            is_new_fence,
-            anchor: 0,
-            head: end,
-            marked_range: None,
-        }
-    }
-
-    fn selected_range(&self) -> Range<usize> {
-        let anchor = normalize_utf16_index(&self.text, self.anchor);
-        let head = normalize_utf16_index(&self.text, self.head);
-        anchor.min(head)..anchor.max(head)
-    }
-
-    fn set_selection(&mut self, start: usize, end: usize) {
-        self.anchor = normalize_utf16_index(&self.text, start);
-        self.head = normalize_utf16_index(&self.text, end);
-    }
-
-    fn set_caret(&mut self, index: usize) {
-        let caret = normalize_utf16_index(&self.text, index);
-        self.anchor = caret;
-        self.head = caret;
-        self.replace_on_type = false;
-        self.marked_range = None;
-    }
-
-    fn replace(
-        &mut self,
-        requested_range: Option<Range<usize>>,
-        replacement: &str,
-        next_selection: Option<Range<usize>>,
-        mark: bool,
-    ) -> (bool, Range<usize>, Option<Range<usize>>) {
-        let old_text = self.text.clone();
-        let old_selection = self.selected_range();
-        let old_marked = self.marked_range.clone();
-        let max = utf16_len(&self.text);
-        let all = 0..max;
-        let requested = requested_range.map(|range| {
-            let start = normalize_utf16_index(&self.text, range.start);
-            let end = normalize_utf16_index(&self.text, range.end);
-            start..end
-        });
-        let mut range = requested.clone().unwrap_or_else(|| self.selected_range());
-        if self.replace_on_type
-            && !replacement.is_empty()
-            && (requested.as_ref() == Some(&all) || (requested.is_none() && old_selection == all))
-        {
-            range = all;
-        }
-        if !replacement.is_empty() {
-            self.replace_on_type = false;
-        }
-        let byte_start = utf16_to_byte_index(&self.text, range.start);
-        let byte_end = utf16_to_byte_index(&self.text, range.end);
-        self.text.replace_range(byte_start..byte_end, replacement);
-        let inserted_start = byte_to_utf16_index(&self.text, byte_start);
-        let inserted_len = utf16_len(replacement);
-        let selected = if let Some(relative) = next_selection {
-            let start = normalize_utf16_index(replacement, relative.start);
-            let end = normalize_utf16_index(replacement, relative.end);
-            (inserted_start + start)..(inserted_start + end)
-        } else {
-            (inserted_start + inserted_len)..(inserted_start + inserted_len)
-        };
-        self.anchor = selected.start;
-        self.head = selected.end;
-        self.marked_range = (mark && !replacement.is_empty())
-            .then_some(inserted_start..inserted_start + inserted_len);
-        let changed = self.text != old_text
-            || self.selected_range() != old_selection
-            || self.marked_range != old_marked;
-        (changed, self.selected_range(), self.marked_range.clone())
-    }
-
-    fn backspace(&mut self) -> (bool, Range<usize>, Option<Range<usize>>) {
-        let selection = self.selected_range();
-        if selection.is_empty() {
-            let start = previous_utf16_boundary(&self.text, selection.start);
-            self.replace(Some(start..selection.start), "", None, false)
-        } else {
-            self.replace(Some(selection), "", None, false)
-        }
-    }
-
-    fn delete_forward(&mut self) -> (bool, Range<usize>, Option<Range<usize>>) {
-        let selection = self.selected_range();
-        if selection.is_empty() {
-            let end = next_utf16_boundary(&self.text, selection.end);
-            self.replace(Some(selection.start..end), "", None, false)
-        } else {
-            self.replace(Some(selection), "", None, false)
-        }
-    }
-
-    fn move_left(&mut self, extend: bool) {
-        let selection = self.selected_range();
-        if !extend && !selection.is_empty() {
-            self.set_caret(selection.start);
-            return;
-        }
-        let target = previous_utf16_boundary(&self.text, self.head);
-        if extend {
-            self.head = target;
-            self.replace_on_type = false;
-            self.marked_range = None;
-        } else {
-            self.set_caret(target);
-        }
-    }
-
-    fn move_right(&mut self, extend: bool) {
-        let selection = self.selected_range();
-        if !extend && !selection.is_empty() {
-            self.set_caret(selection.end);
-            return;
-        }
-        let target = next_utf16_boundary(&self.text, self.head);
-        if extend {
-            self.head = target;
-            self.replace_on_type = false;
-            self.marked_range = None;
-        } else {
-            self.set_caret(target);
-        }
-    }
-
-    fn move_home(&mut self, extend: bool) {
-        if extend {
-            self.head = 0;
-            self.replace_on_type = false;
-            self.marked_range = None;
-        } else {
-            self.set_caret(0);
-        }
-    }
-
-    fn move_end(&mut self, extend: bool) {
-        let end = utf16_len(&self.text);
-        if extend {
-            self.head = end;
-            self.replace_on_type = false;
-            self.marked_range = None;
-        } else {
-            self.set_caret(end);
-        }
-    }
-
-    fn select_all(&mut self) {
-        let end = utf16_len(&self.text);
-        self.anchor = 0;
-        self.head = end;
-        self.replace_on_type = false;
-        self.marked_range = None;
     }
 }
 
@@ -443,8 +202,11 @@ pub struct AppShell {
     hovered_fence: Option<FenceId>,
     hovered_item: Option<ItemId>,
     external_drag_position: Option<LogicalPoint>,
+    interaction_monitor: Option<String>,
     external_drag_monitor: Option<String>,
     drag_out_pending: bool,
+    mutation_pending: bool,
+    item_revision: u64,
     exit_requested: bool,
     rebuilding_overlays: bool,
     pending_click_select: Option<ItemId>,
@@ -493,8 +255,11 @@ impl AppShell {
             hovered_fence: None,
             hovered_item: None,
             external_drag_position: None,
+            interaction_monitor: None,
             external_drag_monitor: None,
             drag_out_pending: false,
+            mutation_pending: false,
+            item_revision: 0,
             exit_requested: false,
             rebuilding_overlays: false,
             pending_click_select: None,
@@ -679,6 +444,7 @@ impl AppShell {
             Err(error) => {
                 if !self.save_error_active {
                     self.save_error_active = true;
+                    icon_nest_platform::diagnostics::Failure::LayoutSave.record();
                     self.bridge
                         .push_toast(Toast::new(ToastKind::Error, domain_error_message(&error)));
                 }
@@ -716,9 +482,7 @@ impl AppShell {
         })
         .detach();
 
-        self.sync_toast_timer();
-        self.sync_icon_requests(cx);
-        cx.notify();
+        self.after_change(cx);
     }
 
     fn poll_background(&mut self, cx: &mut Context<Self>) -> bool {
@@ -832,10 +596,10 @@ impl AppShell {
         if !self.bridge.fences_visible() {
             let _ = self.bridge.toggle_fences_visibility();
         }
-        for overlay in &self.overlays {
-            let _ = set_overlay_visible(overlay.raw, true);
-        }
-        if let Some(monitor_key) = self.primary_monitor_key() {
+        self.sync_overlay_visibility();
+        if self.bridge.overlay_visible()
+            && let Some(monitor_key) = self.primary_monitor_key()
+        {
             self.focus_overlay(&monitor_key, true, cx);
         }
         self.after_change(cx);
@@ -871,10 +635,16 @@ impl AppShell {
         let overlays = std::mem::take(&mut self.overlays);
         for overlay in &overlays {
             let _ = self.bridge.host().detach_overlay(overlay.raw);
-            let _ = overlay
-                .window
-                .update(cx, |_view, window, _cx| window.remove_window());
         }
+        // Closing from a menu or window callback may still borrow that view.
+        cx.defer(move |cx| {
+            for overlay in overlays {
+                let _ = overlay
+                    .window
+                    .update(cx, |_view, window, _cx| window.remove_window());
+            }
+            cx.quit();
+        });
 
         let outcome = match (restore_error, save_error) {
             (Some(restore), Some(save)) => LaunchOutcome::Fatal(format!(
@@ -885,7 +655,6 @@ impl AppShell {
             (None, None) => LaunchOutcome::Exited,
         };
         self.set_outcome(outcome);
-        cx.quit();
     }
 
     fn set_outcome(&self, outcome: LaunchOutcome) {
@@ -895,52 +664,188 @@ impl AppShell {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(outcome);
     }
 
+    /// Apply the reducer on the foreground thread, but never wait for Shell
+    /// enumeration or file operations while holding the GPUI entity borrow.
+    fn dispatch_shell(&mut self, command: DomainCommand, cx: &mut Context<Self>) {
+        let effects = match self.bridge.state.apply(command) {
+            Ok(effects) => effects,
+            Err(error) => {
+                self.bridge
+                    .push_toast(Toast::new(ToastKind::Error, domain_error_message(&error)));
+                return;
+            }
+        };
+        let mut opens = Vec::new();
+        for effect in effects {
+            match effect {
+                DomainEffect::RefreshItems => self.refresh_items(cx),
+                DomainEffect::OpenItem(id) => opens.push(id),
+                DomainEffect::RenameItem { .. } | DomainEffect::DeleteItems(_) => {
+                    if self.mutation_pending {
+                        self.bridge
+                            .push_toast(Toast::new(ToastKind::Warning, "请等待上一次文件操作完成"));
+                        continue;
+                    }
+                    self.mutation_pending = true;
+                    let host = self.bridge.host().clone();
+                    cx.spawn(async move |shell, cx| {
+                        let result = cx
+                            .background_spawn(async move {
+                                match effect {
+                                    DomainEffect::RenameItem { item_id, new_name } => host
+                                        .rename_item(&item_id, &new_name)
+                                        .map(|item| Some((item_id, item))),
+                                    DomainEffect::DeleteItems(ids) => {
+                                        host.delete_items(&ids).map(|()| None)
+                                    }
+                                    _ => unreachable!(),
+                                }
+                            })
+                            .await;
+                        let _ = shell.update(cx, |shell, cx| {
+                            shell.mutation_pending = false;
+                            if shell.exit_requested {
+                                return;
+                            }
+                            match result {
+                                Ok(Some((old_id, item)))
+                                    if shell.bridge.state.items.contains_key(&old_id) =>
+                                {
+                                    let mut changes = icon_nest_domain::ItemsChanged::default();
+                                    if item.id == old_id {
+                                        changes.updated.push(item);
+                                    } else {
+                                        changes.renamed.push(icon_nest_domain::ItemRename {
+                                            old_id,
+                                            new_id: item.id.clone(),
+                                            item,
+                                        });
+                                    }
+                                    shell.handle_desktop_event(
+                                        DesktopEvent::ItemsChanged(changes),
+                                        cx,
+                                    );
+                                }
+                                Ok(_) => shell.refresh_items(cx),
+                                Err(error) => shell.bridge.report_platform_error(&error),
+                            }
+                            shell.after_change(cx);
+                        });
+                    })
+                    .detach();
+                }
+                local => {
+                    let _ = self.bridge.execute_effect(local);
+                }
+            }
+        }
+        if !opens.is_empty() {
+            let host = self.bridge.host().clone();
+            cx.spawn(async move |shell, cx| {
+                for id in opens {
+                    let host = host.clone();
+                    let result = cx
+                        .background_spawn(async move { host.open_item(&id) })
+                        .await;
+                    if let Err(error) = result {
+                        let _ = shell.update(cx, |shell, cx| {
+                            shell.bridge.report_platform_error(&error);
+                            shell.notify_change(cx);
+                        });
+                    }
+                }
+            })
+            .detach();
+        }
+    }
+
+    fn refresh_items(&mut self, cx: &mut Context<Self>) {
+        let host = self.bridge.host().clone();
+        let revision = self.item_revision;
+        cx.spawn(async move |shell, cx| {
+            let result = cx
+                .background_spawn(async move { host.enumerate_items() })
+                .await;
+            let _ = shell.update(cx, |shell, cx| {
+                if shell.exit_requested {
+                    return;
+                }
+                match result {
+                    Ok(items) if revision == shell.item_revision => {
+                        shell.item_revision = shell.item_revision.wrapping_add(1);
+                        shell
+                            .bridge
+                            .state
+                            .replace_items_after_full_enumeration(items);
+                    }
+                    Ok(_) => shell.refresh_items(cx),
+                    Err(error) => shell.bridge.report_platform_error(&error),
+                }
+                shell.after_change(cx);
+            });
+        })
+        .detach();
+    }
+
     fn handle_desktop_event(&mut self, event: DesktopEvent, cx: &mut Context<Self>) -> bool {
+        if self.exit_requested {
+            return false;
+        }
         let displays_changed = matches!(&event, DesktopEvent::DisplaysChanged);
-        let explorer_restarted = matches!(
-            &event,
-            DesktopEvent::ExplorerRestarted | DesktopEvent::SnapshotInvalidated
-        );
+        let explorer_restarted = matches!(&event, DesktopEvent::ExplorerRestarted);
+        if let DesktopEvent::ItemsChanged(changes) = &event {
+            self.item_revision = self.item_revision.wrapping_add(1);
+            for rename in &changes.renamed {
+                if self.controller.selection.contains(&rename.old_id) {
+                    self.controller.selection.toggle(rename.old_id.clone());
+                    if !self.controller.selection.contains(&rename.new_id) {
+                        self.controller.selection.toggle(rename.new_id.clone());
+                    }
+                }
+                if self.keyboard_item.as_ref() == Some(&rename.old_id) {
+                    self.keyboard_item = Some(rename.new_id.clone());
+                }
+            }
+        }
         let desktop_visibility = match &event {
             DesktopEvent::DesktopVisibilityChanged { visible } => Some(*visible),
             _ => None,
         };
         let reclaim_desktop = explorer_restarted || desktop_visibility == Some(true);
 
-        let _ = self
-            .bridge
-            .dispatch(DomainCommand::ApplyDesktopEvent { event });
+        self.dispatch_shell(DomainCommand::ApplyDesktopEvent { event }, cx);
 
         if reclaim_desktop && self.bridge.fences_visible() && !self.overlays.is_empty() {
             let raws: Vec<RawWindowHandle> =
                 self.overlays.iter().map(|overlay| overlay.raw).collect();
-            if let Err(error) = self.bridge.host().begin_takeover(&raws) {
+            if let Err(error) = app::start_takeover(&mut self.bridge, &raws) {
+                let _ = self.bridge.toggle_fences_visibility();
                 self.bridge
-                    .push_toast(Toast::new(ToastKind::Error, platform_error_message(&error)));
+                    .push_toast(Toast::new(ToastKind::Error, bridge_error_message(&error)));
             }
         }
-        if let Some(visible) = desktop_visibility {
-            let visible = visible && self.bridge.fences_visible();
-            for overlay in &self.overlays {
-                let _ = set_overlay_visible(overlay.raw, visible);
-            }
+        if desktop_visibility.is_some() || explorer_restarted {
+            self.sync_overlay_visibility();
         }
 
         self.after_change(cx);
         displays_changed
     }
 
-    fn sync_overlay_visibility(&mut self) {
-        let visible = self.bridge.fences_visible();
-        let mut first_error = None;
+    fn apply_overlay_visibility(&self) -> Result<(), PlatformError> {
+        let visible = self.bridge.overlay_visible();
         for overlay in &self.overlays {
-            if let Err(error) = set_overlay_visible(overlay.raw, visible)
-                && first_error.is_none()
-            {
-                first_error = Some(error);
-            }
+            set_overlay_visible(overlay.raw, visible)?;
         }
-        if let Some(error) = first_error {
+        Ok(())
+    }
+
+    fn sync_overlay_visibility(&mut self) {
+        if let Err(error) = self.apply_overlay_visibility() {
+            if self.bridge.fences_visible() {
+                let _ = self.bridge.toggle_fences_visibility();
+                let _ = self.apply_overlay_visibility();
+            }
             self.bridge
                 .push_toast(Toast::new(ToastKind::Error, platform_error_message(&error)));
         }
@@ -954,11 +859,17 @@ impl AppShell {
         else {
             return;
         };
-        let _ = overlay.window.update(cx, |view, window, cx| {
-            if activate {
-                window.activate_window();
-            }
-            window.focus(&view.focus_handle, cx);
+        if !self.bridge.overlay_visible() {
+            return;
+        }
+        let handle = overlay.window;
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |view, window, cx| {
+                if activate {
+                    window.activate_window();
+                }
+                window.focus(&view.focus_handle, cx);
+            });
         });
     }
 
@@ -1062,7 +973,13 @@ impl AppShell {
                     .get(&item_id)
                     .is_some_and(|item| item.display_name.trim() == trimmed);
                 if !unchanged {
-                    let _ = self.bridge.commit_rename(&item_id, trimmed);
+                    self.dispatch_shell(
+                        DomainCommand::CommitRename {
+                            item_id,
+                            new_name: trimmed.to_owned(),
+                        },
+                        cx,
+                    );
                 }
             }
         }
@@ -1252,6 +1169,18 @@ impl AppShell {
                     self.pending_delete_fence = Some(fence_id);
                 }
             }
+            MenuAction::OpenItems => self.dispatch_shell(
+                DomainCommand::OpenItems {
+                    ids: self.controller.selection.ids(),
+                },
+                cx,
+            ),
+            MenuAction::DeleteSelected => self.dispatch_shell(
+                DomainCommand::DeleteItems {
+                    ids: self.controller.selection.ids(),
+                },
+                cx,
+            ),
             MenuAction::RenameSelected => {
                 let _ = self.bridge.handle_menu_action(MenuAction::RenameSelected);
                 let pending = self.bridge.pending_rename().cloned();
@@ -1282,6 +1211,14 @@ impl AppShell {
         if self.drag_out_pending || self.exit_requested {
             return;
         }
+        if self.source_items_locked(&item_ids) {
+            self.bridge.push_toast(Toast::new(
+                ToastKind::Warning,
+                text(TextKey::LockedFenceHint),
+            ));
+            self.after_change(cx);
+            return;
+        }
         let draggable: Vec<ItemId> = item_ids
             .into_iter()
             .filter(|item_id| {
@@ -1308,18 +1245,34 @@ impl AppShell {
         let raw = overlay.raw;
         let host = self.bridge.host().clone();
         self.drag_out_pending = true;
-        let result = host.start_drag_out(raw, &draggable, DragEffect::CopyOrMove);
+        // OLE runs a nested message loop on the window thread. Release the
+        // GPUI entity borrow before entering it so callbacks can re-enter.
+        cx.spawn(async move |shell, cx| {
+            let result = host.start_drag_out(raw, &draggable, DragEffect::CopyOrMove);
+            let _ = shell.update(cx, |shell, cx| shell.finish_drag_out(result, cx));
+        })
+        .detach();
+    }
+
+    fn finish_drag_out(
+        &mut self,
+        result: Result<icon_nest_platform::DragOutResult, PlatformError>,
+        cx: &mut Context<Self>,
+    ) {
         self.drag_out_pending = false;
+        if self.exit_requested {
+            return;
+        }
         match result {
             Ok(outcome) if outcome.effect == DragEffect::Move => {
-                let _ = self.bridge.refresh_from_host();
+                self.refresh_items(cx);
             }
             Ok(_) | Err(PlatformError::UserCancelled) => {}
             Err(error) => {
                 self.bridge
                     .push_toast(Toast::new(ToastKind::Error, platform_error_message(&error)));
                 if matches!(error, PlatformError::ItemNotFound(_)) {
-                    let _ = self.bridge.refresh_from_host();
+                    self.refresh_items(cx);
                 }
             }
         }
@@ -1332,7 +1285,18 @@ impl AppShell {
         target: DropTarget,
         cx: &mut Context<Self>,
     ) {
-        if paths.is_empty() {
+        if paths.is_empty() || self.exit_requested {
+            return;
+        }
+        if self.bridge.state.read_only || matches!(target, DropTarget::Fence { locked: true, .. }) {
+            let message = if self.bridge.state.read_only {
+                "当前布局为只读，无法导入项目"
+            } else {
+                text(TextKey::LockedFenceHint)
+            };
+            self.bridge
+                .push_toast(Toast::new(ToastKind::Warning, message));
+            self.after_change(cx);
             return;
         }
         let host = self.bridge.host().clone();
@@ -1386,9 +1350,22 @@ impl AppShell {
         target: &DropTarget,
         cx: &mut Context<Self>,
     ) {
-        self.bridge
-            .state
-            .replace_items_after_full_enumeration(items);
+        if self.exit_requested {
+            return;
+        }
+        // Import only the confirmed items. An older enumeration must not prune
+        // unrelated files created while the copy was in progress.
+        let added = items
+            .into_iter()
+            .filter(|item| imported.contains(&item.id))
+            .collect();
+        self.handle_desktop_event(
+            DesktopEvent::ItemsChanged(icon_nest_domain::ItemsChanged {
+                added,
+                ..Default::default()
+            }),
+            cx,
+        );
         let mut imported_ids = Vec::new();
         for item_id in imported {
             if self.bridge.state.items.contains_key(&item_id) && !imported_ids.contains(&item_id) {
@@ -1415,13 +1392,11 @@ impl AppShell {
                         text(TextKey::LockedFenceHint),
                     ));
                 } else {
-                    for item_id in imported_ids {
-                        let _ = self.bridge.dispatch(DomainCommand::AssignItem {
-                            item_id,
-                            fence_id: *fence_id,
-                            order: None,
-                        });
-                    }
+                    let _ = self.bridge.dispatch(DomainCommand::AssignItems {
+                        ids: imported_ids,
+                        fence_id: *fence_id,
+                        order: None,
+                    });
                 }
             }
             DropTarget::Free {
@@ -1530,12 +1505,20 @@ impl AppShell {
         }
     }
 
+    fn scroll_for(&self, fence: &Fence) -> f32 {
+        self.scroll_offsets
+            .get(&fence.id)
+            .copied()
+            .unwrap_or_default()
+            .clamp(0.0, self.max_scroll_for(fence))
+    }
+
     fn fence_drop_index(&self, fence: &Fence, point: LogicalPoint) -> usize {
         let count = self.bridge.state.items_in_fence(fence.id).len();
         if fence.collapsed || point.y <= fence.origin.y + TITLE_BAR_HEIGHT {
             return count;
         }
-        let scroll = self.scroll_offsets.get(&fence.id).copied().unwrap_or(0.0);
+        let scroll = self.scroll_for(fence);
         let usable = (fence.size.width - 2.0 * FENCE_PADDING).max(0.0);
         let columns = ((usable / ICON_CELL_WIDTH).floor() as usize).max(1);
         let content_x = point.x - fence.origin.x - FENCE_PADDING;
@@ -1904,21 +1887,15 @@ async fn try_startup_shell(shell: Entity<AppShell>, cx: &mut AsyncApp) -> Result
         });
     }
 
-    let raws: Vec<RawWindowHandle> = shell.read_with(cx, |shell, _| {
-        shell.overlays.iter().map(|overlay| overlay.raw).collect()
-    });
-    shell
-        .update(cx, |shell, _| {
-            shell.bridge.set_overlay_windows(raws.clone());
-            app::start_takeover(&mut shell.bridge, &raws).map(|_| ())
-        })
-        .map_err(|error| bridge_error_message(&error))?;
-
-    let tray = shell
-        .update(cx, |shell, _| shell.bridge.start_tray())
-        .map_err(|error| bridge_error_message(&error))?;
-    shell.update(cx, |shell, _| {
-        shell.tray = Some(tray);
+    shell.update(cx, |shell, _| match shell.bridge.start_tray() {
+        Ok(tray) => shell.tray = Some(tray),
+        Err(_) => {
+            icon_nest_platform::diagnostics::Failure::Tray.record();
+            shell.bridge.push_toast(Toast::new(
+                ToastKind::Warning,
+                "托盘不可用，可通过桌面右键菜单退出，或运行 icon-nest --restore 恢复桌面",
+            ));
+        }
     });
 
     match IpcServer::start() {
@@ -1931,6 +1908,19 @@ async fn try_startup_shell(shell: Entity<AppShell>, cx: &mut AsyncApp) -> Result
             return Err(platform_error_message(&error));
         }
     }
+    let raws: Vec<RawWindowHandle> = shell.read_with(cx, |shell, _| {
+        shell.overlays.iter().map(|overlay| overlay.raw).collect()
+    });
+    shell
+        .update(cx, |shell, _| {
+            shell.bridge.set_overlay_windows(raws.clone());
+            app::start_takeover(&mut shell.bridge, &raws).map(|_| ())
+        })
+        .map_err(|error| bridge_error_message(&error))?;
+
+    shell
+        .update(cx, |shell, _| shell.apply_overlay_visibility())
+        .map_err(|error| platform_error_message(&error))?;
     Ok(())
 }
 
@@ -1963,7 +1953,7 @@ async fn create_overlay(
         titlebar: None,
         window_background: WindowBackgroundAppearance::Transparent,
         focus: false,
-        show: true,
+        show: false,
         kind: WindowKind::PopUp,
         is_movable: false,
         is_resizable: false,
@@ -2012,7 +2002,11 @@ async fn create_overlay(
         let _ = window.update(cx, |_view, window, _cx| window.remove_window());
         return Err(platform_error_message(&error));
     }
-    install_session_subclass(raw, host);
+    if let Err(error) = install_session_subclass(raw, host.clone()) {
+        let _ = host.detach_overlay(raw);
+        let _ = window.update(cx, |_view, window, _cx| window.remove_window());
+        return Err(platform_error_message(&error));
+    }
     Ok(OverlayInfo {
         monitor_key: monitor.key,
         window,
@@ -2102,19 +2096,17 @@ async fn rebuild_overlays(shell: Entity<AppShell>, cx: &mut AsyncApp) {
                 ToastKind::Error,
                 format!("重建显示器画布失败：{error}"),
             ));
-            shell.after_change(cx);
+            shell.begin_exit(cx);
             shell.set_outcome(LaunchOutcome::Fatal(format!("重建显示器画布失败：{error}")));
-            cx.quit();
         });
     }
 }
 
 async fn rebuild_overlays_inner(shell: Entity<AppShell>, cx: &mut AsyncApp) -> Result<(), String> {
     let host = shell.read_with(cx, |shell, _| shell.bridge.host().clone());
-    let old_overlays = shell.update(cx, |shell, _| {
-        let _ = shell.bridge.host().restore_native_desktop();
-        std::mem::take(&mut shell.overlays)
-    });
+    host.restore_native_desktop()
+        .map_err(|error| platform_error_message(&error))?;
+    let old_overlays = shell.update(cx, |shell, _| std::mem::take(&mut shell.overlays));
     for overlay in &old_overlays {
         let _ = host.detach_overlay(overlay.raw);
         let _ = overlay
@@ -2158,9 +2150,9 @@ async fn rebuild_overlays_inner(shell: Entity<AppShell>, cx: &mut AsyncApp) -> R
         })
         .map_err(|error| bridge_error_message(&error))?;
 
-    for raw in raws {
-        let _ = set_overlay_visible(raw, visible);
-    }
+    shell
+        .update(cx, |shell, _| shell.apply_overlay_visibility())
+        .map_err(|error| platform_error_message(&error))?;
     shell.update(cx, |shell, cx| shell.after_change(cx));
     Ok(())
 }

@@ -17,8 +17,9 @@ mod startup;
 mod takeover;
 mod tray;
 mod watcher;
+mod workers;
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use async_channel::{Receiver, bounded};
 use icon_nest_domain::{
@@ -36,7 +37,7 @@ pub(crate) const EVENT_CHANNEL_CAPACITY: usize = 256;
 
 /// Windows implementation of [`DesktopHost`].
 pub(crate) struct WindowsDesktopHost {
-    event_receiver: Receiver<DesktopEvent>,
+    event_receiver: OnceLock<Receiver<DesktopEvent>>,
     session_store: TakeoverSessionStore,
     state: Mutex<HostState>,
 }
@@ -44,21 +45,18 @@ pub(crate) struct WindowsDesktopHost {
 #[derive(Debug, Default)]
 pub(super) struct HostState {
     pub session: Option<TakeoverSession>,
-    pub guard_pid: Option<u32>,
     pub overlays: Vec<isize>,
 }
 
 impl WindowsDesktopHost {
     pub(crate) fn new() -> Self {
-        let (event_sender, event_receiver) = bounded(EVENT_CHANNEL_CAPACITY);
         let session_path = default_session_path().unwrap_or_else(|| {
             std::env::temp_dir()
                 .join("IconNest")
                 .join("takeover-session.json")
         });
-        watcher::spawn(event_sender.clone());
         Self {
-            event_receiver,
+            event_receiver: OnceLock::new(),
             session_store: TakeoverSessionStore::new(session_path),
             state: Mutex::new(HostState::default()),
         }
@@ -79,7 +77,7 @@ impl DesktopHost for WindowsDesktopHost {
     }
 
     fn enumerate_items(&self) -> Result<Vec<DesktopItem>, PlatformError> {
-        shell_items::enumerate_desktop_items()
+        workers::shell(5, shell_items::enumerate_desktop_items)
     }
 
     fn extract_icon(
@@ -88,26 +86,31 @@ impl DesktopHost for WindowsDesktopHost {
         size_px: u32,
         dpi: u32,
     ) -> Result<IconBitmap, PlatformError> {
-        shell_icons::extract_icon(item_id, size_px, dpi)
+        let id = item_id.clone();
+        workers::icon(move || shell_icons::extract_icon(&id, size_px, dpi))
     }
 
     fn open_item(&self, item_id: &ItemId) -> Result<(), PlatformError> {
-        shell_ops::open_item(item_id)
+        let id = item_id.clone();
+        workers::shell(10, move || shell_ops::open_item(&id))
     }
 
     fn rename_item(&self, item_id: &ItemId, new_name: &str) -> Result<DesktopItem, PlatformError> {
-        shell_ops::rename_item(item_id, new_name)
+        let (id, name) = (item_id.clone(), new_name.to_owned());
+        workers::shell(10, move || shell_ops::rename_item(&id, &name))
     }
 
     fn delete_items(&self, item_ids: &[ItemId]) -> Result<(), PlatformError> {
-        shell_ops::delete_items(item_ids)
+        let ids = item_ids.to_vec();
+        workers::shell(10, move || shell_ops::delete_items(&ids))
     }
 
     fn import_external_paths(
         &self,
         paths: &[std::path::PathBuf],
     ) -> Result<Vec<ItemId>, PlatformError> {
-        shell_ops::import_external_paths(paths)
+        let paths = paths.to_vec();
+        workers::shell(60, move || shell_ops::import_external_paths(&paths))
     }
 
     fn start_drag_out(
@@ -157,8 +160,18 @@ impl DesktopHost for WindowsDesktopHost {
         takeover::restore_native_desktop(self)
     }
 
+    fn restore_session_visibility(&self, visible: bool) -> Result<RestoreResult, PlatformError> {
+        takeover::restore_visibility(visible)
+    }
+
     fn subscribe(&self) -> Receiver<DesktopEvent> {
-        self.event_receiver.clone()
+        self.event_receiver
+            .get_or_init(|| {
+                let (sender, receiver) = bounded(EVENT_CHANNEL_CAPACITY);
+                watcher::spawn(sender);
+                receiver
+            })
+            .clone()
     }
 
     fn set_start_with_windows(&self, enabled: bool) -> Result<(), PlatformError> {
@@ -168,6 +181,12 @@ impl DesktopHost for WindowsDesktopHost {
     fn start_tray(&self, menu: TrayMenuSpec) -> Result<TrayHandle, PlatformError> {
         tray::start_tray(menu)
     }
+}
+
+/// Elevated Explorer clients cannot reliably accept ordinary desktop drops.
+pub fn running_elevated() -> bool {
+    // SAFETY: This checks the current process token and changes no privileges.
+    unsafe { ::windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() }
 }
 
 pub use desktop_window::{install_session_subclass, set_overlay_visible};

@@ -388,3 +388,34 @@ fn hit_test_respects_collapsed_height_and_z_order() {
         Some(lower.id)
     );
 }
+
+#[test]
+fn incremental_arrival_uses_monitor_local_order_and_keeps_entire_cell_visible() {
+    let mut state = icon_nest_domain::AppState::new(layout_with_monitors());
+    state.replace_items_after_full_enumeration(vec![
+        item("a", ItemType::File),
+        item("b", ItemType::File),
+    ]);
+    for id in ["a", "b"] {
+        layout_engine::move_free_item(
+            &mut state.layout,
+            id,
+            "secondary",
+            Some(LogicalPoint::new(4000., 3000.)),
+        )
+        .unwrap();
+    }
+    state
+        .apply(DomainCommand::ApplyDesktopEvent {
+            event: icon_nest_domain::DesktopEvent::ItemsChanged(icon_nest_domain::ItemsChanged {
+                added: vec![item("c", ItemType::File)],
+                ..Default::default()
+            }),
+        })
+        .unwrap();
+    validate_layout(&state.layout).unwrap();
+    assert_eq!(
+        state.layout.assignments[0].free_position,
+        Some(LogicalPoint::new(1832., 944.))
+    );
+}

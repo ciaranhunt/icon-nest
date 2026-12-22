@@ -12,6 +12,9 @@ pub mod gpui_shell;
 pub mod i18n;
 pub mod icon_view;
 pub mod menus;
+#[cfg(any(target_os = "windows", test))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod rename;
 pub mod theme;
 
 pub use app::{AppLaunchOptions, LaunchOutcome, launch};

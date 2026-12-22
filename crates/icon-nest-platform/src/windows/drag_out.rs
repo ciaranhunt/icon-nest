@@ -19,7 +19,13 @@ use windows_core::{BOOL, ComObject, HRESULT, Interface as _};
 
 use crate::{DragEffect, DragOutResult, PlatformError};
 
-use super::com::ComGuard;
+struct OleGuard;
+impl Drop for OleGuard {
+    fn drop(&mut self) {
+        // SAFETY: Balances the successful OleInitialize on this thread.
+        unsafe { windows::Win32::System::Ole::OleUninitialize() };
+    }
+}
 use super::desktop_window::raw_to_hwnd;
 use super::shell_items::OwnedPidl;
 
@@ -58,7 +64,10 @@ pub(super) fn start_drag_out(
         .iter()
         .map(|item_id| OwnedPidl::decode(item_id))
         .collect::<Result<_, _>>()?;
-    let _com = ComGuard::enter()?;
+    // SAFETY: The overlay thread owns the drag and pumps OLE messages.
+    unsafe { windows::Win32::System::Ole::OleInitialize(None) }
+        .map_err(|error| super::shell_items::shell_error("OleInitialize", error))?;
+    let _ole = OleGuard;
 
     // SAFETY: COM is initialized, every PIDL is valid, and all objects remain
     // alive until `SHDoDragDrop` returns.

@@ -483,6 +483,16 @@ impl DesktopHost for MockDesktopHost {
         })
     }
 
+    fn restore_session_visibility(&self, visible: bool) -> Result<RestoreResult, PlatformError> {
+        self.record(format!("restore_session_visibility:{visible}"));
+        self.with_state(|state| {
+            if let Some(error) = &state.restore_error {
+                return Err(error.clone());
+            }
+            Ok(RestoreResult::Restored)
+        })
+    }
+
     fn subscribe(&self) -> Receiver<DesktopEvent> {
         self.event_receiver.clone()
     }

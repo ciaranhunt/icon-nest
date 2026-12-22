@@ -19,6 +19,7 @@ pub const DEFAULT_FENCE_HEIGHT: f32 = 260.0;
 pub const ICON_CELL_WIDTH: f32 = 88.0;
 /// Icon grid cell height.
 pub const ICON_CELL_HEIGHT: f32 = 96.0;
+pub const ICON_CELL_SIZE: LogicalSize = LogicalSize::new(ICON_CELL_WIDTH, ICON_CELL_HEIGHT);
 /// Padding inside a fence.
 pub const FENCE_PADDING: f32 = 12.0;
 /// Fixed title-bar height.

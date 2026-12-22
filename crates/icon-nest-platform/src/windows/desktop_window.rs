@@ -18,11 +18,8 @@ use crate::{DesktopHost, PlatformError};
 
 const SESSION_SUBCLASS_ID: usize = 0x4943_4e53;
 
-struct SessionSubclass {
-    host: Arc<dyn DesktopHost>,
-}
-
-static SUBCLASS_DATA: Mutex<Option<HashMap<isize, Box<SessionSubclass>>>> = Mutex::new(None);
+type SessionHosts = HashMap<isize, Arc<dyn DesktopHost>>;
+static SUBCLASS_DATA: Mutex<Option<SessionHosts>> = Mutex::new(None);
 
 pub(super) fn raw_to_hwnd(raw: RawWindowHandle) -> Result<HWND, PlatformError> {
     let RawWindowHandle::Win32(Win32WindowHandle { hwnd, .. }) = raw else {
@@ -68,7 +65,7 @@ pub(super) fn attach_overlay(hwnd: HWND, monitor: &MonitorSnapshot) -> Result<()
             area.y,
             i32::try_from(area.width).unwrap_or(i32::MAX),
             i32::try_from(area.height).unwrap_or(i32::MAX),
-            SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+            SWP_NOACTIVATE | SWP_FRAMECHANGED,
         )
     }
     .map_err(|error| PlatformError::Io(format!("SetWindowPos overlay failed: {error}")))
@@ -133,33 +130,28 @@ pub(super) fn detach_overlay(hwnd: HWND) -> Result<(), PlatformError> {
 /// `WM_QUERYENDSESSION` is allowed through (`TRUE`). When
 /// `WM_ENDSESSION` reports that the session is actually ending (`wParam != 0`),
 /// native icons are restored synchronously before Windows terminates the app.
-pub fn install_session_subclass(window: RawWindowHandle, host: Arc<dyn DesktopHost>) {
-    let Ok(hwnd) = raw_to_hwnd(window) else {
-        return;
-    };
-    if hwnd.0.is_null() {
-        return;
-    }
+pub fn install_session_subclass(
+    window: RawWindowHandle,
+    host: Arc<dyn DesktopHost>,
+) -> Result<(), PlatformError> {
+    let hwnd = raw_to_hwnd(window)?;
     let key = hwnd.0 as isize;
     let mut map_guard = subclass_map();
     let map = map_guard.get_or_insert_with(HashMap::new);
     if map.contains_key(&key) {
-        return;
+        return Ok(());
     }
-    let mut data = Box::new(SessionSubclass { host });
-    let data_ptr: *mut SessionSubclass = &mut *data;
-    map.insert(key, data);
-
-    // SAFETY: `data_ptr` stays valid while the boxed entry remains in the
-    // global map; `detach_overlay` removes the subclass before dropping it.
-    unsafe {
-        let _ = SetWindowSubclass(
-            hwnd,
-            Some(session_subclass_proc),
-            SESSION_SUBCLASS_ID,
-            data_ptr as usize,
-        );
+    // Store the host by HWND. No pointer into a freed allocation can outlive
+    // detach even if Windows fails to remove a subclass.
+    map.insert(key, host);
+    // SAFETY: This is a live overlay HWND on its owning thread.
+    let installed =
+        unsafe { SetWindowSubclass(hwnd, Some(session_subclass_proc), SESSION_SUBCLASS_ID, 0) };
+    if !installed.as_bool() {
+        map.remove(&key);
+        return Err(PlatformError::Io("无法安装系统会话结束处理程序".into()));
     }
+    Ok(())
 }
 
 fn uninstall_session_subclass(hwnd: HWND) {
@@ -175,17 +167,19 @@ unsafe extern "system" fn session_subclass_proc(
     wparam: WPARAM,
     lparam: LPARAM,
     uid: usize,
-    refdata: usize,
+    _refdata: usize,
 ) -> LRESULT {
-    if uid == SESSION_SUBCLASS_ID && !refdata_is_null(refdata) {
-        // SAFETY: The pointer is owned by the global subclass map and remains
-        // valid until `detach_overlay` removes the subclass.
-        let data = unsafe { &*(refdata as *const SessionSubclass) };
+    if uid == SESSION_SUBCLASS_ID {
         if msg == WM_QUERYENDSESSION {
             return LRESULT(1);
         }
         if msg == WM_ENDSESSION && wparam.0 != 0 {
-            let _ = data.host.restore_native_desktop();
+            let host = subclass_map()
+                .as_ref()
+                .and_then(|map| map.get(&(hwnd.0 as isize)).cloned());
+            if let Some(host) = host {
+                let _ = host.restore_native_desktop();
+            }
         }
     }
     // SAFETY: Forwarding to the next subclass/window procedure is required by
@@ -193,10 +187,6 @@ unsafe extern "system" fn session_subclass_proc(
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
-const fn refdata_is_null(value: usize) -> bool {
-    value == 0
-}
-
-fn subclass_map() -> std::sync::MutexGuard<'static, Option<HashMap<isize, Box<SessionSubclass>>>> {
+fn subclass_map() -> std::sync::MutexGuard<'static, Option<SessionHosts>> {
     SUBCLASS_DATA.lock().unwrap_or_else(PoisonError::into_inner)
 }

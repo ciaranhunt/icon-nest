@@ -50,6 +50,11 @@ pub enum DomainCommand {
     SetAllFencesLocked {
         locked: bool,
     },
+    AssignItems {
+        ids: Vec<ItemId>,
+        fence_id: FenceId,
+        order: Option<u32>,
+    },
     AssignItem {
         item_id: ItemId,
         fence_id: FenceId,
@@ -68,6 +73,9 @@ pub enum DomainCommand {
         item_id: ItemId,
         monitor_key: String,
         position: Option<LogicalPoint>,
+    },
+    RemoveItemsFromFences {
+        ids: Vec<ItemId>,
     },
     RemoveItemFromFence {
         item_id: ItemId,

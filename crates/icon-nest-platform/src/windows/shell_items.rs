@@ -12,9 +12,8 @@ use windows::Win32::System::SystemServices::{
 };
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    BHID_SFObject, FOLDERID_Desktop, IEnumIDList, ILCombine, ILFree, IShellFolder, IShellItem,
-    SHCONTF_FOLDERS, SHCONTF_NONFOLDERS, SHCreateItemFromIDList, SHGetKnownFolderIDList,
-    SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY,
+    IEnumIDList, ILFree, IShellItem, SHCONTF_FOLDERS, SHCONTF_NONFOLDERS, SHCreateItemFromIDList,
+    SHGetDesktopFolder, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY,
 };
 
 use crate::PlatformError;
@@ -35,10 +34,11 @@ impl OwnedPidl {
         })?;
         let size = validate_pidl_bytes(&bytes)?;
         debug_assert_eq!(size, bytes.len());
-        let mut words = Vec::with_capacity(bytes.len() / 2);
-        for chunk in bytes.as_chunks::<2>().0 {
-            words.push(u16::from_le_bytes(*chunk));
-        }
+        // SHITEMID.cb is a byte count, including for odd-length records.
+        let words = bytes
+            .chunks(2)
+            .map(|chunk| u16::from_le_bytes([chunk[0], chunk.get(1).copied().unwrap_or(0)]))
+            .collect();
         Ok(Self { words })
     }
 
@@ -48,9 +48,9 @@ impl OwnedPidl {
 }
 
 fn validate_pidl_bytes(bytes: &[u8]) -> Result<usize, PlatformError> {
-    if bytes.len() < 2 || !bytes.len().is_multiple_of(2) {
+    if bytes.len() < 2 {
         return Err(PlatformError::InvalidInput(
-            "PIDL must be non-empty and contain an even number of bytes".to_owned(),
+            "PIDL must contain a terminator".to_owned(),
         ));
     }
     let mut offset = 0usize;
@@ -69,10 +69,7 @@ fn validate_pidl_bytes(bytes: &[u8]) -> Result<usize, PlatformError> {
             }
             return Ok(bytes.len());
         }
-        if item_size < 2
-            || !item_size.is_multiple_of(2)
-            || offset + item_size > bytes.len().saturating_sub(2)
-        {
+        if item_size < 2 || offset + item_size > bytes.len().saturating_sub(2) {
             return Err(PlatformError::InvalidInput(
                 "PIDL contains an invalid item length".to_owned(),
             ));
@@ -89,7 +86,7 @@ pub(super) unsafe fn pidl_byte_len(pidl: *const ITEMIDLIST) -> Result<usize, Pla
     let mut offset = 0usize;
     loop {
         // SAFETY: Caller guarantees a valid PIDL; each item starts with its
-        // two-byte size at the current aligned offset.
+        // two-byte size at the current byte offset.
         let item_size = unsafe { (pidl.cast::<u8>().add(offset).cast::<u16>()).read_unaligned() };
         if item_size == 0 {
             return Ok(offset + 2);
@@ -123,31 +120,9 @@ pub(super) fn enumerate_desktop_items() -> Result<Vec<DesktopItem>, PlatformErro
 }
 
 unsafe fn enumerate_desktop_items_inner() -> Result<Vec<DesktopItem>, PlatformError> {
-    // SAFETY: `FOLDERID_Desktop` is a valid known-folder identifier.
-    let desktop_pidl = unsafe { SHGetKnownFolderIDList(&FOLDERID_Desktop, 0, None) }
-        .map_err(|error| shell_error("SHGetKnownFolderIDList(Desktop)", error))?;
-    // SAFETY: `desktop_pidl` is a valid absolute Desktop PIDL.
-    let result = unsafe { enumerate_under_desktop(desktop_pidl) };
-    // SAFETY: `desktop_pidl` was allocated by `SHGetKnownFolderIDList`.
-    unsafe { CoTaskMemFree(Some(desktop_pidl.cast::<c_void>())) };
-    result
-}
-
-/// SAFETY: `desktop_pidl` must be a valid absolute Desktop PIDL.
-unsafe fn enumerate_under_desktop(
-    desktop_pidl: *mut ITEMIDLIST,
-) -> Result<Vec<DesktopItem>, PlatformError> {
-    // SAFETY: The caller provides a valid absolute Desktop PIDL.
-    let desktop_item: IShellItem = unsafe { SHCreateItemFromIDList(desktop_pidl) }
-        .map_err(|error| shell_error("SHCreateItemFromIDList(Desktop)", error))?;
-    // SAFETY: `BHID_SFObject` is a valid Shell bind handler; `IShellFolder` is
-    // the documented interface returned for a folder item.
-    let desktop_folder: IShellFolder = unsafe {
-        desktop_item
-            .BindToHandler(None, &BHID_SFObject)
-            .map_err(|error| shell_error("bind desktop IShellFolder", error))?
-    };
-
+    // The namespace root merges user/public files and virtual Shell items.
+    let desktop_folder = unsafe { SHGetDesktopFolder() }
+        .map_err(|error| shell_error("SHGetDesktopFolder", error))?;
     let mut enum_slot: Option<IEnumIDList> = None;
     // SAFETY: `desktop_folder` is a live Shell folder and `enum_slot` is a
     // valid out pointer. Window ownership is not required for enumeration.
@@ -161,6 +136,9 @@ unsafe fn enumerate_under_desktop(
     enum_hr
         .ok()
         .map_err(|error| shell_error("IShellFolder::EnumObjects", error))?;
+    if enum_hr == windows::Win32::Foundation::S_FALSE {
+        return Ok(Vec::new());
+    }
     let enumerator = enum_slot.ok_or_else(|| PlatformError::Shell {
         hresult: 0,
         message: "desktop enumeration returned no iterator".to_owned(),
@@ -180,22 +158,9 @@ unsafe fn enumerate_under_desktop(
             break;
         }
 
-        // SAFETY: `desktop_pidl` and `child_pidls[0]` are valid PIDLs; the
-        // result is a newly allocated absolute PIDL.
-        let relative = child_pidls[0];
-        let absolute = unsafe { ILCombine(Some(desktop_pidl), Some(relative)) };
-        // SAFETY: `relative` is owned by this iteration after `Next`.
-        unsafe { ILFree(Some(relative)) };
-        if absolute.is_null() {
-            return Err(PlatformError::Shell {
-                hresult: 0,
-                message: "ILCombine failed for a desktop item".to_owned(),
-            });
-        }
-
+        // Relative PIDLs returned by the desktop root are already absolute.
+        let absolute = child_pidls[0];
         let item_result = unsafe { build_desktop_item(absolute) };
-        // SAFETY: `absolute` was allocated by `ILCombine` and is no longer
-        // needed after the item fields have been copied.
         unsafe { ILFree(Some(absolute)) };
         items.push(item_result?);
     }
@@ -251,14 +216,14 @@ unsafe fn build_desktop_item(
     let can_rename = (attrs & SFGAO_CANRENAME).0 != 0;
     let can_delete = (attrs & SFGAO_CANDELETE).0 != 0;
 
-    let item_type = if is_link {
+    let item_type = if !is_filesystem {
+        ItemType::Virtual
+    } else if is_link {
         ItemType::Shortcut
     } else if is_folder {
         ItemType::Folder
-    } else if is_filesystem {
-        ItemType::File
     } else {
-        ItemType::Virtual
+        ItemType::File
     };
     let capabilities = if is_filesystem {
         ItemCapabilities {
@@ -319,6 +284,9 @@ mod tests {
 
     #[test]
     fn round_trips_serialized_pidl() {
+        let odd = STANDARD.encode([3u8, 0, 42, 0, 0]);
+        let pidl = OwnedPidl::decode(&odd).unwrap();
+        assert_eq!(unsafe { serialize_pidl(pidl.as_ptr()) }.unwrap(), odd);
         let bytes = [4u8, 0, 0x34, 0x12, 0, 0];
         let id = STANDARD.encode(bytes);
         let pidl = OwnedPidl::decode(&id).unwrap();

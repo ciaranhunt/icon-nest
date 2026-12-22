@@ -4,6 +4,7 @@
 //! behavior can be tested on any host. Native Windows integration lives behind
 //! `cfg(target_os = "windows")`; other hosts get an explicit unavailable stub.
 
+pub mod diagnostics;
 pub mod mock;
 
 #[cfg(target_os = "windows")]
@@ -12,7 +13,7 @@ mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::{
     IpcMessage, IpcServer, acquire_single_instance, broadcast_restore, broadcast_show,
-    install_session_subclass, set_overlay_visible,
+    install_session_subclass, running_elevated, set_overlay_visible,
 };
 
 use std::fmt;
@@ -377,6 +378,9 @@ pub trait DesktopHost: Send + Sync {
     fn end_takeover(&self) -> Result<(), PlatformError>;
     fn restore_native_desktop(&self) -> Result<RestoreResult, PlatformError>;
 
+    /// Apply the preference from a session already locked by the recovery guard.
+    fn restore_session_visibility(&self, visible: bool) -> Result<RestoreResult, PlatformError>;
+
     fn subscribe(&self) -> Receiver<DesktopEvent>;
     fn set_start_with_windows(&self, enabled: bool) -> Result<(), PlatformError>;
     fn start_tray(&self, menu: TrayMenuSpec) -> Result<TrayHandle, PlatformError>;
@@ -501,6 +505,10 @@ impl DesktopHost for UnsupportedDesktopHost {
         Err(PlatformError::DesktopUnavailable(
             "native desktop restoration requires Windows".to_owned(),
         ))
+    }
+
+    fn restore_session_visibility(&self, _visible: bool) -> Result<RestoreResult, PlatformError> {
+        self.restore_native_desktop()
     }
 
     fn subscribe(&self) -> Receiver<DesktopEvent> {

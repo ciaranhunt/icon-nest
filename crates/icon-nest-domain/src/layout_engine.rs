@@ -282,48 +282,67 @@ pub fn assign_item(
     fence_id: FenceId,
     order: Option<u32>,
 ) -> Result<(), DomainError> {
-    let item_id = validate_item_id(item_id)?;
-    let target = fence(layout, fence_id)?;
-    if target.locked {
+    assign_items(layout, &[item_id.to_owned()], fence_id, order)
+}
+
+/// Validate the whole selection before removing any source assignments. The
+/// insertion index counts only items that remain in the destination.
+pub fn assign_items(
+    layout: &mut Layout,
+    ids: &[ItemId],
+    fence_id: FenceId,
+    order: Option<u32>,
+) -> Result<(), DomainError> {
+    if fence(layout, fence_id)?.locked {
         return Err(DomainError::FenceLocked(fence_id));
     }
-
-    if let Some(existing) = layout
-        .assignments
-        .iter()
-        .find(|assignment| assignment.item_id == item_id)
-        && let Some(source_fence_id) = existing.fence_id
-        && source_fence_id != fence_id
-        && fence(layout, source_fence_id)?.locked
-    {
-        return Err(DomainError::FenceLocked(source_fence_id));
+    let mut selected = HashSet::new();
+    for id in ids {
+        selected.insert(validate_item_id(id)?);
     }
-
-    let existing_index = layout
-        .assignments
-        .iter()
-        .position(|assignment| assignment.item_id == item_id);
-    if let Some(index) = existing_index {
-        let assignment = &mut layout.assignments[index];
-        if assignment.fence_id != Some(fence_id) {
-            assignment.order = u32::MAX;
+    let mut moved = Vec::new();
+    let mut remaining = Vec::new();
+    for assignment in &layout.assignments {
+        if selected.remove(assignment.item_id.as_str()) {
+            if let Some(source) = assignment.fence_id
+                && fence(layout, source)?.locked
+            {
+                return Err(DomainError::FenceLocked(source));
+            }
+            if order.is_some() || assignment.fence_id != Some(fence_id) {
+                moved.push(assignment.clone());
+                continue;
+            }
         }
-        assignment.fence_id = Some(fence_id);
-        assignment.monitor_key = None;
-        assignment.free_position = None;
-    } else {
-        layout.assignments.push(ItemAssignment::in_fence(
-            item_id.to_owned(),
-            fence_id,
-            u32::MAX,
-        ));
+        if assignment.fence_id == Some(fence_id) {
+            remaining.push(assignment.clone());
+        }
     }
-
-    if let Some(requested_order) = order {
-        reorder_in_group(layout, item_id, Some(fence_id), None, requested_order);
-    } else {
-        normalize_orders(layout);
+    moved.sort_by_key(|item| item.order);
+    for id in ids {
+        if selected.remove(id.as_str()) {
+            moved.push(ItemAssignment::in_fence(id.clone(), fence_id, 0));
+        }
     }
+    if moved.is_empty() {
+        return Ok(());
+    }
+    remaining.sort_by_key(|item| item.order);
+    let index = order.map_or(remaining.len(), |value| {
+        (value as usize).min(remaining.len())
+    });
+    let moved_ids: HashSet<_> = moved.iter().map(|item| item.item_id.as_str()).collect();
+    layout.assignments.retain(|item| {
+        item.fence_id != Some(fence_id) && !moved_ids.contains(item.item_id.as_str())
+    });
+    remaining.splice(index..index, moved);
+    layout.assignments.extend(
+        remaining
+            .into_iter()
+            .enumerate()
+            .map(|(index, item)| ItemAssignment::in_fence(item.item_id, fence_id, index as u32)),
+    );
+    normalize_orders(layout);
     Ok(())
 }
 
@@ -371,7 +390,7 @@ pub fn remove_item_from_fence(
             if point.is_finite() {
                 Ok(clamp_origin(
                     point,
-                    LogicalSize::default(),
+                    crate::geometry::ICON_CELL_SIZE,
                     work_area_for(layout, &target_monitor),
                 ))
             } else {
@@ -420,7 +439,7 @@ pub fn set_free_item_position(
             if point.is_finite() {
                 Ok(clamp_origin(
                     point,
-                    LogicalSize::default(),
+                    crate::geometry::ICON_CELL_SIZE,
                     work_area_for(layout, &monitor_key),
                 ))
             } else {
@@ -470,7 +489,7 @@ pub fn move_free_item(
             if point.is_finite() {
                 Ok(clamp_origin(
                     point,
-                    LogicalSize::default(),
+                    crate::geometry::ICON_CELL_SIZE,
                     work_area_for(layout, &resolved_monitor),
                 ))
             } else {
@@ -538,16 +557,16 @@ pub fn migrate_item_id(
 pub fn ensure_free_assignments(layout: &mut Layout, items: &[DesktopItem]) -> usize {
     let primary_key = resolve_monitor_key(layout, None);
     let mut added = 0;
+    let mut order = next_free_order(layout, &primary_key);
+    let mut existing: HashSet<_> = layout
+        .assignments
+        .iter()
+        .map(|a| a.item_id.clone())
+        .collect();
     for item in items {
-        if item.id.trim().is_empty()
-            || layout
-                .assignments
-                .iter()
-                .any(|assignment| assignment.item_id == item.id)
-        {
+        if item.id.trim().is_empty() || !existing.insert(item.id.clone()) {
             continue;
         }
-        let order = next_free_order(layout, &primary_key);
         layout.assignments.push(ItemAssignment::free(
             item.id.clone(),
             Some(primary_key.clone()),
@@ -555,6 +574,7 @@ pub fn ensure_free_assignments(layout: &mut Layout, items: &[DesktopItem]) -> us
             None,
         ));
         added += 1;
+        order = order.saturating_add(1);
     }
     if added > 0 {
         normalize_orders(layout);
@@ -716,81 +736,6 @@ fn next_free_order(layout: &Layout, monitor_key: &str) -> u32 {
         .map_or(0, |order| order.saturating_add(1))
 }
 
-fn reorder_in_group(
-    layout: &mut Layout,
-    item_id: &str,
-    fence_id: Option<FenceId>,
-    monitor_key: Option<&str>,
-    requested_order: u32,
-) {
-    let mut members: Vec<(u32, String)> = layout
-        .assignments
-        .iter()
-        .filter(|assignment| {
-            if fence_id.is_some() {
-                assignment.fence_id == fence_id
-            } else {
-                assignment.fence_id.is_none() && assignment.monitor_key.as_deref() == monitor_key
-            }
-        })
-        .map(|assignment| (assignment.order, assignment.item_id.clone()))
-        .collect();
-    members.sort_by_key(|(order, _)| *order);
-    let Some(position) = members
-        .iter()
-        .position(|(_, member_id)| member_id == item_id)
-    else {
-        return;
-    };
-    let moved = members.remove(position);
-    let insert_at = usize::try_from(requested_order)
-        .unwrap_or(usize::MAX)
-        .min(members.len());
-    members.insert(insert_at, moved);
-
-    for (order, (_, member_id)) in members.into_iter().enumerate() {
-        if let Some(target) = layout
-            .assignments
-            .iter_mut()
-            .find(|assignment| assignment.item_id == member_id)
-        {
-            target.order = u32::try_from(order).unwrap_or(u32::MAX);
-        }
-    }
-}
-
 fn normalize_orders(layout: &mut Layout) {
-    let keys: Vec<(Option<FenceId>, Option<MonitorKey>)> = layout
-        .assignments
-        .iter()
-        .map(|assignment| {
-            if assignment.fence_id.is_some() {
-                (assignment.fence_id, None)
-            } else {
-                (None, assignment.monitor_key.clone())
-            }
-        })
-        .collect();
-    let unique_keys: HashSet<(Option<FenceId>, Option<MonitorKey>)> = keys.into_iter().collect();
-    let mut ordered_keys: Vec<_> = unique_keys.into_iter().collect();
-    ordered_keys.sort();
-    for key in ordered_keys {
-        let mut indices: Vec<usize> = layout
-            .assignments
-            .iter()
-            .enumerate()
-            .filter_map(|(index, assignment)| {
-                let assignment_key = if assignment.fence_id.is_some() {
-                    (assignment.fence_id, None)
-                } else {
-                    (None, assignment.monitor_key.clone())
-                };
-                (assignment_key == key).then_some(index)
-            })
-            .collect();
-        indices.sort_by_key(|&index| (layout.assignments[index].order, index));
-        for (order, index) in indices.into_iter().enumerate() {
-            layout.assignments[index].order = u32::try_from(order).unwrap_or(u32::MAX);
-        }
-    }
+    crate::layout::normalize_group_orders(&mut layout.assignments);
 }

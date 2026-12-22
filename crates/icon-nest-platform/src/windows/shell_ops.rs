@@ -1,15 +1,17 @@
 //! Windows Shell operations: open, rename, and recycle-bin deletion.
 
-use std::ffi::c_void;
+mod result;
+use result::OperationResult;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use windows_core::ComObject;
 
 use icon_nest_domain::{DesktopItem, ItemId};
 use windows::Win32::Foundation::E_ACCESSDENIED;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IBindCtx};
 use windows::Win32::UI::Shell::{
-    FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI,
-    FOF_RENAMEONCOLLISION, FOF_SILENT, FOLDERID_Desktop, FileOperation, IFileOperation,
+    FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_NOCONFIRMMKDIR, FOF_RENAMEONCOLLISION,
+    FOF_WANTNUKEWARNING, FOFX_RECYCLEONDELETE, FOLDERID_Desktop, FileOperation, IFileOperation,
     IFileOperationProgressSink, IShellItem, KF_FLAG_DEFAULT, SEE_MASK_INVOKEIDLIST,
     SHCreateItemFromIDList, SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SHGetKnownFolderPath,
     ShellExecuteExW,
@@ -20,17 +22,12 @@ use windows::core::PCWSTR;
 use crate::PlatformError;
 
 use super::com::ComGuard;
-use super::shell_items::{OwnedPidl, enumerate_desktop_items, shell_error};
+use super::shell_items::{OwnedPidl, enumerate_desktop_items, shell_error, take_pwstr};
 
-const OPERATION_FLAGS: FILEOPERATION_FLAGS =
-    FILEOPERATION_FLAGS(FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0 | FOF_SILENT.0 | FOF_NOERRORUI.0);
-const COPY_FLAGS: FILEOPERATION_FLAGS = FILEOPERATION_FLAGS(
-    FOF_NOCONFIRMATION.0
-        | FOF_NOCONFIRMMKDIR.0
-        | FOF_NOERRORUI.0
-        | FOF_RENAMEONCOLLISION.0
-        | FOF_SILENT.0,
-);
+const DELETE_FLAGS: FILEOPERATION_FLAGS =
+    FILEOPERATION_FLAGS(FOF_ALLOWUNDO.0 | FOFX_RECYCLEONDELETE.0 | FOF_WANTNUKEWARNING.0);
+const COPY_FLAGS: FILEOPERATION_FLAGS =
+    FILEOPERATION_FLAGS(FOF_ALLOWUNDO.0 | FOF_NOCONFIRMMKDIR.0 | FOF_RENAMEONCOLLISION.0);
 
 pub(super) fn open_item(item_id: &ItemId) -> Result<(), PlatformError> {
     let pidl = OwnedPidl::decode(item_id)?;
@@ -39,7 +36,7 @@ pub(super) fn open_item(item_id: &ItemId) -> Result<(), PlatformError> {
         cbSize: u32::try_from(std::mem::size_of::<SHELLEXECUTEINFOW>())
             .map_err(|_| PlatformError::InvalidInput("SHELLEXECUTEINFO too large".to_owned()))?,
         fMask: SEE_MASK_INVOKEIDLIST,
-        lpIDList: pidl.as_ptr().cast_mut().cast::<c_void>(),
+        lpIDList: pidl.as_ptr().cast_mut().cast(),
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
@@ -75,18 +72,19 @@ pub(super) fn rename_item(item_id: &ItemId, new_name: &str) -> Result<DesktopIte
         )
     }
     .map_err(|error| map_shell_error("create IFileOperation", error))?;
-    // SAFETY: The interface is live and flags request an undoable, silent
+    let result = ComObject::new(OperationResult::default());
+    // SAFETY: The interface is live and flags request an undoable
     // Shell rename.
     unsafe {
         operation
-            .SetOperationFlags(OPERATION_FLAGS)
+            .SetOperationFlags(FOF_ALLOWUNDO)
             .map_err(|error| map_shell_error("set rename flags", error))?;
         let wide: Vec<u16> = trimmed.encode_utf16().chain(std::iter::once(0)).collect();
         operation
             .RenameItem(
                 &item,
                 PCWSTR(wide.as_ptr()),
-                None::<&IFileOperationProgressSink>,
+                &result.to_interface::<IFileOperationProgressSink>(),
             )
             .map_err(|error| map_shell_error("queue rename", error))?;
         operation
@@ -100,14 +98,20 @@ pub(super) fn rename_item(item_id: &ItemId, new_name: &str) -> Result<DesktopIte
         }
     }
 
-    let items = enumerate_desktop_items()?;
+    let path = result.get().take()?;
+    resolve_result(&enumerate_desktop_items()?, Path::new(&path))
+}
+
+fn resolve_result(items: &[DesktopItem], path: &Path) -> Result<DesktopItem, PlatformError> {
     items
         .iter()
-        .find(|candidate| candidate.display_name.eq_ignore_ascii_case(trimmed))
+        .find(|item| {
+            !item.parsing_name.is_empty() && paths_equal(Path::new(&item.parsing_name), path)
+        })
         .cloned()
         .ok_or_else(|| PlatformError::Shell {
             hresult: 0,
-            message: "rename succeeded but the updated item could not be found".to_owned(),
+            message: "Shell result is not visible on the desktop".into(),
         })
 }
 
@@ -125,19 +129,22 @@ pub(super) fn delete_items(item_ids: &[ItemId]) -> Result<(), PlatformError> {
         )
     }
     .map_err(|error| map_shell_error("create IFileOperation", error))?;
+    let mut results = Vec::new();
     // SAFETY: Every PIDL is validated before any item is queued, and the
-    // operation flags request silent recycle-bin deletion.
+    // operation flags request recycling with a warning before permanent deletion.
     unsafe {
         operation
-            .SetOperationFlags(OPERATION_FLAGS)
+            .SetOperationFlags(DELETE_FLAGS)
             .map_err(|error| map_shell_error("set delete flags", error))?;
         for item_id in item_ids {
             let pidl = OwnedPidl::decode(item_id)?;
             let item: IShellItem = SHCreateItemFromIDList(pidl.as_ptr())
                 .map_err(|error| map_shell_error("resolve item for delete", error))?;
+            let result = ComObject::new(OperationResult::default());
             operation
-                .DeleteItem(&item, None::<&IFileOperationProgressSink>)
+                .DeleteItem(&item, &result.to_interface::<IFileOperationProgressSink>())
                 .map_err(|error| map_shell_error("queue delete", error))?;
+            results.push(result);
         }
         operation
             .PerformOperations()
@@ -148,6 +155,9 @@ pub(super) fn delete_items(item_ids: &[ItemId]) -> Result<(), PlatformError> {
         if aborted.as_bool() {
             return Err(PlatformError::UserCancelled);
         }
+    }
+    for result in results {
+        result.get().take()?;
     }
     Ok(())
 }
@@ -178,21 +188,18 @@ pub(super) fn import_external_paths(paths: &[PathBuf]) -> Result<Vec<ItemId>, Pl
     let mut to_copy = Vec::new();
 
     for path in paths {
-        if is_inside_directory(path, &desktop_path) {
-            if let Some(item) = before.iter().find(|item| {
-                !item.parsing_name.is_empty() && paths_equal(Path::new(&item.parsing_name), path)
-            }) {
-                push_unique(&mut result, item.id.clone());
-            } else {
-                // The path is already on the desktop, but Explorer may not
-                // have published it in the enumeration yet.
-                to_copy.push(path.clone());
-            }
-        } else {
+        if let Ok(item) = resolve_result(&before, path) {
+            push_unique(&mut result, item.id);
+        } else if is_inside_directory(path, &desktop_path) {
+            return Err(PlatformError::ItemNotFound(
+                "桌面项目尚未刷新，请稍后重试".into(),
+            ));
+        } else if !to_copy.contains(path) {
             to_copy.push(path.clone());
         }
     }
 
+    let mut copied = Vec::new();
     if !to_copy.is_empty() {
         let desktop_wide = wide_null(desktop_path.as_os_str());
         let desktop_item: IShellItem = unsafe {
@@ -216,14 +223,16 @@ pub(super) fn import_external_paths(paths: &[PathBuf]) -> Result<Vec<ItemId>, Pl
                 let source: IShellItem =
                     SHCreateItemFromParsingName(PCWSTR(source_wide.as_ptr()), None::<&IBindCtx>)
                         .map_err(|error| map_shell_error("resolve dropped path", error))?;
+                let progress = ComObject::new(OperationResult::default());
                 operation
                     .CopyItem(
                         &source,
                         &desktop_item,
                         PCWSTR::null(),
-                        None::<&IFileOperationProgressSink>,
+                        &progress.to_interface::<IFileOperationProgressSink>(),
                     )
                     .map_err(|error| map_shell_error("queue dropped file copy", error))?;
+                copied.push(progress);
             }
             operation
                 .PerformOperations()
@@ -237,20 +246,12 @@ pub(super) fn import_external_paths(paths: &[PathBuf]) -> Result<Vec<ItemId>, Pl
         }
     }
 
-    let after = enumerate_desktop_items()?;
-    let before_ids: std::collections::HashSet<&str> =
-        before.iter().map(|item| item.id.as_str()).collect();
-    for item in &after {
-        if !before_ids.contains(item.id.as_str()) {
-            push_unique(&mut result, item.id.clone());
+    if !copied.is_empty() {
+        let after = enumerate_desktop_items()?;
+        for progress in copied {
+            let path = progress.get().take()?;
+            push_unique(&mut result, resolve_result(&after, Path::new(&path))?.id);
         }
-    }
-    if result.is_empty() && !to_copy.is_empty() {
-        return Err(PlatformError::Shell {
-            hresult: 0,
-            message: "dropped files were copied but no new desktop items could be identified"
-                .to_owned(),
-        });
     }
     Ok(result)
 }
@@ -260,13 +261,7 @@ fn desktop_directory() -> Result<PathBuf, PlatformError> {
     // returned PWSTR is allocated by the Shell with CoTaskMemAlloc.
     let raw = unsafe { SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None) }
         .map_err(|error| map_shell_error("resolve desktop directory", error))?;
-    let text = unsafe { raw.to_string() }.map_err(|error| {
-        PlatformError::Io(format!("could not decode desktop directory: {error}"))
-    })?;
-    // SAFETY: The pointer was allocated by SHGetKnownFolderPath.
-    unsafe {
-        windows::Win32::System::Com::CoTaskMemFree(Some(raw.0.cast::<c_void>()));
-    }
+    let text = unsafe { take_pwstr(raw) };
     if text.trim().is_empty() {
         return Err(PlatformError::DesktopUnavailable(
             "desktop directory is empty".to_owned(),
@@ -306,6 +301,9 @@ fn push_unique(items: &mut Vec<ItemId>, item_id: ItemId) {
 
 fn map_shell_error(operation: &str, error: windows::core::Error) -> PlatformError {
     let code = error.code();
+    if code == windows_core::HRESULT::from_win32(1223) {
+        return PlatformError::UserCancelled;
+    }
     if code == E_ACCESSDENIED {
         return PlatformError::AccessDenied(format!("{operation}: {error}"));
     }

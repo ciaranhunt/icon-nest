@@ -132,6 +132,10 @@ pub fn domain_error_message(error: &DomainError) -> String {
 /// Map platform failures to an actionable Chinese toast.
 #[must_use]
 pub fn platform_error_message(error: &PlatformError) -> String {
+    #[cfg(target_os = "windows")]
+    if let Some(failure) = icon_nest_platform::diagnostics::Failure::platform(error) {
+        failure.record();
+    }
     match error {
         PlatformError::DesktopUnavailable(_) => "桌面暂不可用，稍后会自动重试".to_owned(),
         PlatformError::MarkerWriteFailed(message) => {
@@ -140,13 +144,13 @@ pub fn platform_error_message(error: &PlatformError) -> String {
         PlatformError::GuardLaunchFailed(message) => {
             format!("无法启动恢复守护进程：{message}。已恢复原生桌面")
         }
-        PlatformError::ItemNotFound(_) => "桌面项目已不存在，正在刷新".to_owned(),
+        PlatformError::ItemNotFound(_) => "找不到桌面项目，请等待桌面刷新后重试".to_owned(),
         PlatformError::NotSupported(message) => format!("不支持此操作：{message}"),
         PlatformError::AccessDenied(message) => {
             format!("权限不足：{message}。请检查受控文件夹访问设置")
         }
         PlatformError::Timeout(message) => {
-            format!("操作超时：{message}。可稍后重试")
+            format!("操作超时：{message}。操作可能仍在进行，请先检查桌面再重试")
         }
         PlatformError::Shell { hresult, message } => {
             format!("Windows Shell 操作失败（0x{hresult:08X}）：{message}")
