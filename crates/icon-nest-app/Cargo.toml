@@ -1,0 +1,25 @@
+[package]
+name = "icon-nest-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "icon-nest"
+path = "src/main.rs"
+
+[lib]
+name = "icon_nest_app"
+path = "src/lib.rs"
+
+[dependencies]
+icon-nest-domain = { path = "../icon-nest-domain" }
+icon-nest-platform = { path = "../icon-nest-platform" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+icon-nest-ui = { path = "../icon-nest-ui" }
+
+[lints]
+workspace = true

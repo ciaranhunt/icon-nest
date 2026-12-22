@@ -1,0 +1,23 @@
+[package]
+name = "icon-nest-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+async-channel.workspace = true
+icon-nest-domain = { path = "../icon-nest-domain" }
+icon-nest-platform = { path = "../icon-nest-platform" }
+raw-window-handle.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+gpui.workspace = true
+gpui_platform.workspace = true
+image.workspace = true
+
+[lints]
+workspace = true

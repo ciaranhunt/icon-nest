@@ -1,0 +1,29 @@
+[package]
+name = "icon-nest-guard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "icon_nest_guard"
+path = "src/lib.rs"
+
+[[bin]]
+name = "icon-nest-guard"
+path = "src/main.rs"
+
+[dependencies]
+icon-nest-domain = { path = "../icon-nest-domain" }
+icon-nest-platform = { path = "../icon-nest-platform" }
+thiserror.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+] }
+
+[lints]
+workspace = true

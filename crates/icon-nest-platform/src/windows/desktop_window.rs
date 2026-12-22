@@ -1,0 +1,202 @@
+//! Overlay placement and session-end handling.
+
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use icon_nest_domain::MonitorSnapshot;
+use raw_window_handle::{RawWindowHandle, Win32WindowHandle};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GWL_EXSTYLE, GetWindowLongPtrW, HWND_BOTTOM, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_ENDSESSION,
+    WM_QUERYENDSESSION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+};
+
+use crate::{DesktopHost, PlatformError};
+
+const SESSION_SUBCLASS_ID: usize = 0x4943_4e53;
+
+struct SessionSubclass {
+    host: Arc<dyn DesktopHost>,
+}
+
+static SUBCLASS_DATA: Mutex<Option<HashMap<isize, Box<SessionSubclass>>>> = Mutex::new(None);
+
+pub(super) fn raw_to_hwnd(raw: RawWindowHandle) -> Result<HWND, PlatformError> {
+    let RawWindowHandle::Win32(Win32WindowHandle { hwnd, .. }) = raw else {
+        return Err(PlatformError::InvalidInput(
+            "expected a Win32 window handle".to_owned(),
+        ));
+    };
+    Ok(HWND(hwnd.get() as *mut c_void))
+}
+
+pub(super) fn attach_overlay(hwnd: HWND, monitor: &MonitorSnapshot) -> Result<(), PlatformError> {
+    if hwnd.0.is_null() {
+        return Err(PlatformError::InvalidInput(
+            "overlay HWND is null".to_owned(),
+        ));
+    }
+    let area = monitor.work_area;
+    if !area.is_valid() {
+        return Err(PlatformError::InvalidInput(
+            "monitor work area has non-positive size".to_owned(),
+        ));
+    }
+
+    // SAFETY: `hwnd` is a live overlay window supplied by GPUI.
+    let current_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+    let mut style = current_style;
+    style &= !((WS_EX_APPWINDOW.0 | WS_EX_TOPMOST.0) as isize);
+    style |= WS_EX_TOOLWINDOW.0 as isize;
+    // SAFETY: `hwnd` is valid and the ex-style bit mask is well-formed.
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
+    }
+
+    // SAFETY: All handles are valid; `area` is in physical pixels and
+    // `SetWindowPos` places the overlay over the monitor work area without
+    // stealing focus. `HWND_BOTTOM` keeps it under ordinary application
+    // windows.
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(HWND_BOTTOM),
+            area.x,
+            area.y,
+            i32::try_from(area.width).unwrap_or(i32::MAX),
+            i32::try_from(area.height).unwrap_or(i32::MAX),
+            SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+        )
+    }
+    .map_err(|error| PlatformError::Io(format!("SetWindowPos overlay failed: {error}")))
+}
+
+/// Show or hide an overlay without activating it.
+///
+/// GPUI creates `WindowKind::PopUp` windows with `WS_EX_TOPMOST` on Windows.
+/// `attach_overlay` clears that bit so a shown overlay stays below ordinary
+/// applications; this helper is used by the tray visibility toggle to hide
+/// the transparent input surface completely when fences are disabled.
+pub fn set_overlay_visible(window: RawWindowHandle, visible: bool) -> Result<(), PlatformError> {
+    let hwnd = raw_to_hwnd(window)?;
+    if hwnd.0.is_null() {
+        return Err(PlatformError::InvalidInput(
+            "overlay HWND is null".to_owned(),
+        ));
+    }
+    if visible {
+        // SAFETY: `hwnd` is a live overlay window. Showing without activation
+        // and keeping it at the bottom of the z-order avoids covering apps.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            SetWindowPos(
+                hwnd,
+                Some(HWND_BOTTOM),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE
+                    | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
+                    | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE
+                    | SWP_SHOWWINDOW,
+            )
+        }
+        .map_err(|error| PlatformError::Io(format!("show overlay failed: {error}")))?;
+    } else {
+        // SAFETY: `hwnd` is a live overlay window. A hidden window no longer
+        // participates in hit-testing, so native desktop input passes through.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn detach_overlay(hwnd: HWND) -> Result<(), PlatformError> {
+    if hwnd.0.is_null() {
+        return Ok(());
+    }
+    uninstall_session_subclass(hwnd);
+    let mut state = subclass_map();
+    if let Some(map) = state.as_mut() {
+        map.remove(&(hwnd.0 as isize));
+    }
+    Ok(())
+}
+
+/// Install system session-end handling on one overlay.
+///
+/// `WM_QUERYENDSESSION` is allowed through (`TRUE`). When
+/// `WM_ENDSESSION` reports that the session is actually ending (`wParam != 0`),
+/// native icons are restored synchronously before Windows terminates the app.
+pub fn install_session_subclass(window: RawWindowHandle, host: Arc<dyn DesktopHost>) {
+    let Ok(hwnd) = raw_to_hwnd(window) else {
+        return;
+    };
+    if hwnd.0.is_null() {
+        return;
+    }
+    let key = hwnd.0 as isize;
+    let mut map_guard = subclass_map();
+    let map = map_guard.get_or_insert_with(HashMap::new);
+    if map.contains_key(&key) {
+        return;
+    }
+    let mut data = Box::new(SessionSubclass { host });
+    let data_ptr: *mut SessionSubclass = &mut *data;
+    map.insert(key, data);
+
+    // SAFETY: `data_ptr` stays valid while the boxed entry remains in the
+    // global map; `detach_overlay` removes the subclass before dropping it.
+    unsafe {
+        let _ = SetWindowSubclass(
+            hwnd,
+            Some(session_subclass_proc),
+            SESSION_SUBCLASS_ID,
+            data_ptr as usize,
+        );
+    }
+}
+
+fn uninstall_session_subclass(hwnd: HWND) {
+    // SAFETY: This operation is idempotent and safe on a still-live window.
+    unsafe {
+        let _ = RemoveWindowSubclass(hwnd, Some(session_subclass_proc), SESSION_SUBCLASS_ID);
+    }
+}
+
+unsafe extern "system" fn session_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    uid: usize,
+    refdata: usize,
+) -> LRESULT {
+    if uid == SESSION_SUBCLASS_ID && !refdata_is_null(refdata) {
+        // SAFETY: The pointer is owned by the global subclass map and remains
+        // valid until `detach_overlay` removes the subclass.
+        let data = unsafe { &*(refdata as *const SessionSubclass) };
+        if msg == WM_QUERYENDSESSION {
+            return LRESULT(1);
+        }
+        if msg == WM_ENDSESSION && wparam.0 != 0 {
+            let _ = data.host.restore_native_desktop();
+        }
+    }
+    // SAFETY: Forwarding to the next subclass/window procedure is required by
+    // the Shell subclass contract.
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+const fn refdata_is_null(value: usize) -> bool {
+    value == 0
+}
+
+fn subclass_map() -> std::sync::MutexGuard<'static, Option<HashMap<isize, Box<SessionSubclass>>>> {
+    SUBCLASS_DATA.lock().unwrap_or_else(PoisonError::into_inner)
+}

@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/icon-nest-domain",
+    "crates/icon-nest-platform",
+    "crates/icon-nest-ui",
+    "crates/icon-nest-app",
+    "crates/icon-nest-guard",
+]
+exclude = ["spikes/desktop-layer-spike"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT"
+repository = "https://github.com/ciaranhunt/icon-nest"
+
+[workspace.dependencies]
+async-channel = "=2.5.0"
+base64 = "=0.23.1"
+directories = "=6.0.0"
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+image = "=0.25.10"
+raw-window-handle = "=0.6.2"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+thiserror = "=2.0.21"
+tray-icon = "=0.28.0"
+uuid = { version = "=1.29.3", features = ["v4", "serde"] }
+windows = "=0.62.2"
+windows-core = "=0.62.2"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
