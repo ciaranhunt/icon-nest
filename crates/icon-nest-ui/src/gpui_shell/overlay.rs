@@ -375,7 +375,8 @@ impl OverlayView {
             .appearance_preview(fence.id)
             .unwrap_or(&fence.appearance);
         let (origin, size) = preview_fence_geometry(shell, fence, metrics);
-        let rect = fence_visual_rect(origin, size, fence.collapsed, metrics);
+        let visually_collapsed = fence_is_visually_collapsed(shell, fence);
+        let rect = fence_visual_rect(origin, size, visually_collapsed, metrics);
         let palette = ThemePalette::default();
         let text_color = readable_text_color(appearance, palette);
         let items = shell.bridge.state.items_in_fence(fence.id);
@@ -504,14 +505,14 @@ impl OverlayView {
             .justify_center()
             .text_size(px(13.0))
             .text_color(rgba(text_color))
-            .child(if fence.collapsed { "▸" } else { "▾" });
+            .child(if visually_collapsed { "▸" } else { "▾" });
         if collapse_hovered {
             collapse_button = collapse_button.bg(rgba(palette.surface_hover));
         }
         title_bar = title_bar.child(collapse_button);
         container = container.child(title_bar);
 
-        if !fence.collapsed {
+        if !visually_collapsed {
             let content_height = (rect.height - TITLE_BAR_HEIGHT).max(0.0);
             let mut content = div()
                 .absolute()
@@ -558,7 +559,7 @@ impl OverlayView {
         }
 
         if hovered || moving_or_resizing {
-            for handle in resize_handle_elements(rect, fence.collapsed, palette.accent) {
+            for handle in resize_handle_elements(rect, visually_collapsed, palette.accent) {
                 container = container.child(handle);
             }
         }
@@ -1378,6 +1379,10 @@ impl OverlayView {
             });
         }
 
+        self.shell.update(cx, |shell, _cx| {
+            shell.hovered_fence = None;
+            shell.hovered_item = None;
+        });
         self.hover_control = None;
         window.set_window_cursor_style(CursorStyle::Arrow);
         cx.notify();
@@ -1942,7 +1947,7 @@ fn fence_is_locked(shell: &AppShell, fence_id: FenceId) -> bool {
 }
 
 fn fence_item_layouts(shell: &AppShell, fence: &Fence) -> Vec<(ItemId, LogicalRect)> {
-    if fence.collapsed {
+    if fence_is_visually_collapsed(shell, fence) {
         return Vec::new();
     }
     let scroll = shell.scroll_for(fence);
@@ -1970,6 +1975,10 @@ fn fence_item_layouts(shell: &AppShell, fence: &Fence) -> Vec<(ItemId, LogicalRe
     rects
 }
 
+fn fence_is_visually_collapsed(shell: &AppShell, fence: &Fence) -> bool {
+    fence.collapsed && shell.hovered_fence != Some(fence.id)
+}
+
 fn hit_test_canvas(shell: &AppShell, monitor_key: &str, point: LogicalPoint) -> CanvasHit {
     let metrics = monitor_metrics(shell, monitor_key);
     let mut fences: Vec<&Fence> = shell
@@ -1983,11 +1992,12 @@ fn hit_test_canvas(shell: &AppShell, monitor_key: &str, point: LogicalPoint) -> 
     fences.sort_by_key(|fence| fence.z_order);
 
     for fence in fences.into_iter().rev() {
-        let rect = fence_visual_rect(fence.origin, fence.size, fence.collapsed, metrics);
+        let visually_collapsed = fence_is_visually_collapsed(shell, fence);
+        let rect = fence_visual_rect(fence.origin, fence.size, visually_collapsed, metrics);
         if !rect.contains_point(point) {
             continue;
         }
-        if let Some(edge) = resize_edge_at(rect, fence.collapsed, point, metrics) {
+        if let Some(edge) = resize_edge_at(rect, visually_collapsed, point, metrics) {
             return CanvasHit::FenceResize {
                 fence_id: fence.id,
                 edge,
@@ -1996,7 +2006,8 @@ fn hit_test_canvas(shell: &AppShell, monitor_key: &str, point: LogicalPoint) -> 
         if collapse_button_rect(rect).contains_point(point) {
             return CanvasHit::FenceCollapse { fence_id: fence.id };
         }
-        if fence.collapsed || point.y <= fence.origin.y + TITLE_BAR_HEIGHT {
+        if fence_is_visually_collapsed(shell, fence) || point.y <= fence.origin.y + TITLE_BAR_HEIGHT
+        {
             return CanvasHit::FenceTitle { fence_id: fence.id };
         }
         let content_rect = LogicalRect::new(
@@ -2924,13 +2935,7 @@ fn render_icon_cell_in_parent(
         .rounded(px(4.0))
         .flex()
         .flex_col()
-        .items_center()
-        .bg(Rgba {
-            r: 0.02,
-            g: 0.03,
-            b: 0.06,
-            a: 0.68,
-        });
+        .items_center();
     for line in lines {
         if line.is_empty() {
             continue;
