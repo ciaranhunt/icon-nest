@@ -68,13 +68,15 @@
 
 超时只停止等待，不能撤销已交给 Windows 的文件操作。超时后先确认资源管理器中的实际结果；已过期且尚未执行的队列任务会跳过。若第三方扩展长期阻塞全部工作线程，后续同类请求仍可能超时。
 
-## 3. Windows 实机验收（待执行）
-
 ## 2.4 GitHub Actions Windows 构建
 
-仓库已加入 .github/workflows/windows.yml。每次推送、针对 main 的 Pull Request 或手动触发都会在 windows-2022 上执行格式检查、Clippy、完整 workspace 测试和 MSVC release 构建。工作流会从 Windows SDK 定位 GPUI 所需的 fxc.exe，分别运行 icon-nest.exe --version 与 icon-nest-guard.exe --version，然后上传包含两个可执行文件的 Windows x64 测试包，保留 14 天。
+仓库已加入 `.github/workflows/windows.yml`。每次推送、针对 main 的 Pull Request 或手动触发都会在 `windows-2022` 上执行格式检查、Clippy、完整 workspace 测试和 MSVC release 构建。工作流会从 Windows SDK 定位 GPUI 所需的 `fxc.exe`，分别运行 `icon-nest.exe --version` 与 `icon-nest-guard.exe --version`，然后上传包含两个可执行文件及压缩包的 Windows x64 测试包，保留 14 天。
 
-该工作流只验证构建、CLI 启动和自动化测试，不代替透明桌面层、Shell、OLE 拖放、恢复和 DPI 的 Windows 实机验收。
+推送 `v*` 标签时，工作流会先校验标签与 `Cargo.toml` 中的 `workspace.package.version` 一致，再在 Windows 构建成功后生成 `icon-nest-<version>-windows-x64.zip`，并由独立发布作业创建或更新 GitHub Release。已有 Release 会覆盖同名资产，便于重跑失败任务。
+
+该工作流验证构建、CLI 启动、自动化测试和发布资产生成，不代替透明桌面层、Shell、OLE 拖放、恢复和 DPI 的 Windows 实机验收。
+
+## 3. Windows 实机验收（待执行）
 
 以下项目必须在 Windows 10 22H2 或 Windows 11 x64 验证机上以普通用户权限执行。当前不能将其标记为通过，也不据此修改 `tasks.md` 中的手动验收任务。
 

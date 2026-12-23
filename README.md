@@ -63,6 +63,12 @@ cargo build --release -p icon-nest-app -p icon-nest-guard
 
 发布产物位于 `target\release\icon-nest.exe` 和 `target\release\icon-nest-guard.exe`。布局文件位于 `%APPDATA%\IconNest\layout.json`，接管会话位于 `%LOCALAPPDATA%\IconNest\takeover-session.json`。
 
+## 发布流程
+
+推送与 workspace 版本匹配的标签（例如 `v0.1.0`）会触发 Windows 发布流程：`windows-2022` runner 完成格式检查、Clippy、测试和 MSVC Release 构建，生成包含 `icon-nest.exe` 与 `icon-nest-guard.exe` 的 `icon-nest-<version>-windows-x64.zip`，然后把压缩包发布到 GitHub Releases。
+
+标签版本必须与 `Cargo.toml` 中的 `workspace.package.version` 一致，否则工作流会在构建前失败。重复运行同一标签的发布工作流会覆盖同名 Release 资产。
+
 ## 开发验证
 
 ```bash

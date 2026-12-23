@@ -18,6 +18,8 @@ jobs:
     name: Test and package (Windows x64)
     runs-on: windows-2022
     timeout-minutes: 60
+    outputs:
+      version: ${{ steps.package.outputs.version }}
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: '0'
@@ -37,6 +39,19 @@ jobs:
           if (!$fxc) { throw 'Windows SDK: fxc.exe is required to build GPUI shaders.' }
           "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
 
+      - name: Validate release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $app = $metadata.packages | Where-Object { $_.name -eq 'icon-nest-app' } | Select-Object -First 1
+          if (!$app) { throw 'Cargo metadata does not contain icon-nest-app.' }
+          $expected = "v$($app.version)"
+          if ($env:GITHUB_REF_NAME -ne $expected) {
+            throw "Release tag $env:GITHUB_REF_NAME does not match Cargo version $expected."
+          }
+
       - name: Check formatting
         run: cargo fmt --all --check
 
@@ -54,6 +69,7 @@ jobs:
         run: cargo build --locked --release -p icon-nest-app -p icon-nest-guard --bins
 
       - name: Verify packaged executables
+        id: package
         run: |
           $release = "target\$env:CARGO_BUILD_TARGET\release"
           New-Item -ItemType Directory -Path package | Out-Null
@@ -65,11 +81,56 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $guard -ne "icon-nest-guard $version") { throw 'Guard smoke test failed or version mismatch' }
           "Icon Nest $version (Windows x64) - $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
           "APP_VERSION=$version" >> $env:GITHUB_ENV
+          "version=$version" >> $env:GITHUB_OUTPUT
 
-      - name: Upload Windows test package
+      - name: Create Windows release archive
+        shell: pwsh
+        run: |
+          $archive = "package\icon-nest-$env:APP_VERSION-windows-x64.zip"
+          Compress-Archive -Path .\package\icon-nest.exe, .\package\icon-nest-guard.exe -DestinationPath $archive -Force -ErrorAction Stop
+
+      - name: Upload Windows package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: icon-nest-${{ env.APP_VERSION }}-windows-x64-${{ github.run_number }}
           path: package/
           if-no-files-found: error
           retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+      APP_VERSION: ${{ needs.windows.outputs.version }}
+    steps:
+      - name: Download Windows package
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: icon-nest-${{ needs.windows.outputs.version }}-windows-x64-${{ github.run_number }}
+          path: release
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$RELEASE_TAG" = "v$APP_VERSION"
+          archive="icon-nest-${APP_VERSION}-windows-x64.zip"
+          test -f "release/$archive"
+          notes="Windows x64 package containing icon-nest.exe and icon-nest-guard.exe. Built from commit $GITHUB_SHA."
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "release/$archive" --clobber
+          else
+            args=(--title "Icon Nest $APP_VERSION" --generate-notes --notes "$notes" --verify-tag)
+            if [[ "$APP_VERSION" == *-* ]]; then
+              args+=(--prerelease)
+            fi
+            gh release create "$RELEASE_TAG" "release/$archive" "${args[@]}"
+          fi
