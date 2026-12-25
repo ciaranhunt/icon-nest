@@ -36,8 +36,16 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(AppMode::Restore) => run_restore(),
-        Ok(AppMode::Normal) => run_application(false),
-        Ok(AppMode::Autostart) => run_application(true),
+        Ok(AppMode::Normal) => {
+            #[cfg(target_os = "windows")]
+            icon_nest_platform::hide_console_window_if_owned();
+            run_application(false)
+        }
+        Ok(AppMode::Autostart) => {
+            #[cfg(target_os = "windows")]
+            icon_nest_platform::hide_console_window_if_owned();
+            run_application(true)
+        }
         Err(CliError::InvalidArguments(message)) => {
             eprintln!("错误：{message}\n\n{}", usage());
             ExitCode::from(2)

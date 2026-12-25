@@ -281,6 +281,16 @@ fn tray_menu_and_desktop_menu_include_required_actions() {
     assert!(
         desktop
             .iter()
+            .any(|item| matches!(item.action, Some(MenuAction::AutoClassify)))
+    );
+    assert!(
+        desktop
+            .iter()
+            .any(|item| matches!(item.action, Some(MenuAction::UndoAutoClassify)))
+    );
+    assert!(
+        desktop
+            .iter()
             .any(|item| matches!(item.action, Some(MenuAction::ToggleStartWithWindows(true))))
     );
 }
@@ -448,6 +458,54 @@ fn bridge_dispatches_commands_handles_errors_and_appearance_preview() {
         .unwrap();
     bridge.commit_appearance_preview().unwrap();
     assert_eq!(bridge.layout().fences[0].appearance, preview);
+}
+
+#[test]
+fn bridge_menu_auto_classifies_and_undoes_last_classification() {
+    let host = Arc::new(MockDesktopHost::new());
+    host.set_monitors(vec![monitor()]);
+    host.set_items(vec![
+        mock_item(
+            "file:report",
+            "report.pdf",
+            icon_nest_domain::ItemType::File,
+        ),
+        mock_item(
+            "folder:projects",
+            "Projects",
+            icon_nest_domain::ItemType::Folder,
+        ),
+        mock_item(
+            "shortcut:browser",
+            "Browser",
+            icon_nest_domain::ItemType::Shortcut,
+        ),
+    ]);
+    let mut bridge = UiBridge::new(AppState::new(layout()), host);
+    bridge.reload_monitors().unwrap();
+    bridge.refresh_from_host().unwrap();
+    let before = bridge.layout().clone();
+
+    bridge.handle_menu_action(MenuAction::AutoClassify).unwrap();
+    assert!(
+        bridge
+            .layout()
+            .fences
+            .iter()
+            .any(|fence| fence.name == "文档")
+    );
+    assert!(
+        bridge
+            .layout()
+            .fences
+            .iter()
+            .any(|fence| fence.custom_icon.is_some())
+    );
+
+    bridge
+        .handle_menu_action(MenuAction::UndoAutoClassify)
+        .unwrap();
+    assert_eq!(bridge.layout(), &before);
 }
 
 #[test]

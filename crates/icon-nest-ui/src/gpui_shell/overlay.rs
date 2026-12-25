@@ -20,6 +20,7 @@ use icon_nest_domain::{
     ItemId, LogicalPoint, LogicalRect, LogicalSize, MIN_FENCE_HEIGHT, MonitorSnapshot,
     TITLE_BAR_HEIGHT, clamp_origin, clamp_size, icon_grid_position, snap_origin,
 };
+use raw_window_handle::HasWindowHandle;
 
 use crate::bridge::{Toast, ToastKind};
 use crate::desktop_view::{
@@ -250,42 +251,45 @@ impl OverlayView {
         let work_area = monitor_work_area(shell, &self.monitor_key);
         let metrics = monitor_metrics(shell, &self.monitor_key);
 
-        for (item_id, rect) in shell.free_item_layouts(&self.monitor_key) {
-            if let Some(item) = shell.bridge.state.items.get(&item_id) {
-                children.push(render_icon_cell(
-                    shell,
-                    item,
-                    rect.x,
-                    rect.y,
-                    false,
-                    self.hover_control,
-                ));
+        if !shell.desktop_content_hidden {
+            for (item_id, rect) in shell.free_item_layouts(&self.monitor_key) {
+                if let Some(item) = shell.bridge.state.items.get(&item_id) {
+                    children.push(render_icon_cell(
+                        shell,
+                        item,
+                        rect.x,
+                        rect.y,
+                        false,
+                        self.hover_control,
+                    ));
+                }
             }
-        }
 
-        let mut fences: Vec<&Fence> = shell
-            .bridge
-            .state
-            .layout
-            .fences
-            .iter()
-            .filter(|fence| fence.monitor_key == self.monitor_key)
-            .collect();
-        fences.sort_by_key(|fence| fence.z_order);
-        for fence in fences {
-            children.push(self.render_fence(shell, fence, metrics));
-        }
+            let mut fences: Vec<&Fence> = shell
+                .bridge
+                .state
+                .layout
+                .fences
+                .iter()
+                .filter(|fence| fence.monitor_key == self.monitor_key)
+                .collect();
+            fences.sort_by_key(|fence| fence.z_order);
+            for fence in fences {
+                children.push(self.render_fence(shell, fence, metrics));
+            }
 
-        self.append_preview_elements(&mut children, shell, metrics, work_area);
+            self.append_preview_elements(&mut children, shell, metrics, work_area);
 
-        if let Some(item_id) = shell.hovered_item.as_ref()
-            && !matches!(
-                shell.controller.interaction,
-                DesktopInteraction::Dragging(ref drag) if drag.started
-            )
-            && let Some((label, rect)) = item_tooltip_geometry(shell, &self.monitor_key, item_id)
-        {
-            children.push(render_tooltip(&label, rect, work_area));
+            if let Some(item_id) = shell.hovered_item.as_ref()
+                && !matches!(
+                    shell.controller.interaction,
+                    DesktopInteraction::Dragging(ref drag) if drag.started
+                )
+                && let Some((label, rect)) =
+                    item_tooltip_geometry(shell, &self.monitor_key, item_id)
+            {
+                children.push(render_tooltip(&label, rect, work_area));
+            }
         }
 
         if let Some(menu) = shell
@@ -417,7 +421,7 @@ impl OverlayView {
         } else if hovered || dragged_from_here {
             rgba(palette.selection_border)
         } else {
-            rgba([226, 232, 240, 70])
+            rgba([255, 255, 255, 85])
         };
 
         let mut container = div()
@@ -428,11 +432,12 @@ impl OverlayView {
             .h(px(rect.height))
             .rounded(px(appearance.corner_radius))
             .overflow_hidden()
+            .shadow_lg()
             .bg(Rgba {
                 r: f32::from(appearance.background_rgb[0]) / 255.0,
                 g: f32::from(appearance.background_rgb[1]) / 255.0,
                 b: f32::from(appearance.background_rgb[2]) / 255.0,
-                a: appearance.opacity.clamp(0.1, 1.0),
+                a: appearance.opacity.clamp(0.10, 0.90),
             })
             .border_color(border_color);
         container = if focused || drop_state.is_some() || moving_or_resizing || locked_attempt {
@@ -444,11 +449,39 @@ impl OverlayView {
             container = container.opacity(0.78);
         }
 
+        // A light translucent sheen and a bright top edge approximate the
+        // frosted-glass look without blurring the whole desktop overlay.
+        container = container
+            .child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(0.0))
+                    .w(px(rect.width))
+                    .h(px(rect.height))
+                    .rounded(px(appearance.corner_radius))
+                    .bg(Rgba {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 0.055,
+                    }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(1.0))
+                    .top(px(1.0))
+                    .w(px((rect.width - 2.0).max(0.0)))
+                    .h(px(1.0))
+                    .bg(rgba([255, 255, 255, 95])),
+            );
+
         let title_bg = Rgba {
-            r: 0.02,
-            g: 0.03,
-            b: 0.05,
-            a: 0.28,
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.075,
         };
         let mut title_bar = div()
             .absolute()
@@ -459,22 +492,38 @@ impl OverlayView {
             .flex()
             .flex_row()
             .items_center()
-            .pl(px(12.0))
-            .pr(px(8.0))
-            .gap(px(8.0))
+            .justify_center()
+            .pl(px(40.0))
+            .pr(px(40.0))
             .bg(title_bg);
 
-        let editing_this_fence = shell
-            .rename_draft
-            .as_ref()
-            .is_some_and(|draft| draft.target == RenameTarget::Fence(fence.id));
+        let editing_this_fence = shell.rename_draft.as_ref().is_some_and(|draft| {
+            draft.target == RenameTarget::Fence(fence.id)
+                || draft.target == RenameTarget::FenceIcon(fence.id)
+        });
         if editing_this_fence && let Some(draft) = shell.rename_draft.as_ref() {
             let editor_width = (rect.width - 96.0).clamp(90.0, 280.0);
             title_bar = title_bar.child(render_rename_editor(draft, editor_width, text_color));
         } else {
-            title_bar = title_bar.child(
+            let mut title_content = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(6.0))
+                .min_w(px(0.0))
+                .max_w(px((rect.width - 80.0).max(0.0)));
+            if let Some(icon) = fence.custom_icon.as_ref() {
+                title_content = title_content.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(15.0))
+                        .text_color(rgba(text_color))
+                        .child(icon.clone()),
+                );
+            }
+            title_content = title_content.child(
                 div()
-                    .flex_grow_1()
                     .min_w(px(0.0))
                     .truncate()
                     .text_size(px(TITLE_TEXT_SIZE))
@@ -482,21 +531,23 @@ impl OverlayView {
                     .text_color(rgba(text_color))
                     .child(fence.name.clone()),
             );
-        }
-
-        if fence.locked {
-            title_bar = title_bar.child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(11.0))
-                    .text_color(rgba([245, 158, 11, 255]))
-                    .child("已锁定"),
-            );
+            if fence.locked {
+                title_content = title_content.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(11.0))
+                        .text_color(rgba([245, 158, 11, 255]))
+                        .child("已锁定"),
+                );
+            }
+            title_bar = title_bar.child(title_content);
         }
 
         let collapse_hovered = self.hover_control == Some(HoverControl::CollapseButton(fence.id));
         let mut collapse_button = div()
-            .flex_shrink_0()
+            .absolute()
+            .right(px(8.0))
+            .top(px(6.0))
             .w(px(24.0))
             .h(px(24.0))
             .rounded(px(5.0))
@@ -879,6 +930,10 @@ impl OverlayView {
             }
         }
 
+        if shell.desktop_content_hidden {
+            return HoverResult::empty();
+        }
+
         match hit_test_canvas(shell, &self.monitor_key, point) {
             CanvasHit::Icon { item_id, fence_id } => HoverResult {
                 control: None,
@@ -1138,7 +1193,9 @@ impl OverlayView {
             self.shell.update(cx, |shell, cx| shell.commit_rename(cx));
         }
 
-        window.activate_window();
+        if let Ok(handle) = HasWindowHandle::window_handle(window) {
+            let _ = icon_nest_platform::activate_overlay(handle.as_raw());
+        }
         window.focus(&self.focus_handle, cx);
 
         let overlay_click = {
@@ -1980,6 +2037,9 @@ fn fence_is_visually_collapsed(shell: &AppShell, fence: &Fence) -> bool {
 }
 
 fn hit_test_canvas(shell: &AppShell, monitor_key: &str, point: LogicalPoint) -> CanvasHit {
+    if shell.desktop_content_hidden {
+        return CanvasHit::DesktopBlank;
+    }
     let metrics = monitor_metrics(shell, monitor_key);
     let mut fences: Vec<&Fence> = shell
         .bridge
@@ -2213,6 +2273,16 @@ fn handle_canvas_left_down(
             shell.notify_change(cx);
         }
         CanvasHit::DesktopBlank => {
+            if shell.desktop_content_hidden {
+                if click_count >= 2 {
+                    shell.toggle_desktop_content_hidden(cx);
+                }
+                return;
+            }
+            if click_count >= 2 {
+                shell.toggle_desktop_content_hidden(cx);
+                return;
+            }
             shell.controller.focus = FocusTarget::Desktop;
             shell.controller.selection.clear();
             shell
@@ -3028,7 +3098,7 @@ fn rename_editor_rect(
     monitor_key: &str,
 ) -> Option<LogicalRect> {
     match &draft.target {
-        RenameTarget::Fence(fence_id) => {
+        RenameTarget::Fence(fence_id) | RenameTarget::FenceIcon(fence_id) => {
             let fence = shell
                 .bridge
                 .state

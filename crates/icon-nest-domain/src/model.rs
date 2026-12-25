@@ -17,6 +17,9 @@ pub const DEFAULT_FENCE_NAME: &str = "未命名分区";
 /// Fallback label for an item whose Shell display name is empty.
 pub const UNNAMED_ITEM_LABEL: &str = "未命名项目";
 
+/// Maximum characters allowed for a custom fence icon.
+pub const MAX_FENCE_ICON_CHARS: usize = 8;
+
 /// Visual appearance of a fence.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -68,6 +71,9 @@ pub struct Fence {
     pub z_order: u32,
     #[serde(default)]
     pub appearance: FenceAppearance,
+    /// Optional short glyph/emoji shown in the fence title bar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_icon: Option<String>,
     /// Monitor to restore to after a temporarily disconnected monitor returns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_monitor_key: Option<MonitorKey>,
@@ -97,6 +103,7 @@ impl Fence {
             locked: false,
             z_order,
             appearance,
+            custom_icon: None,
             preferred_monitor_key: None,
             preferred_origin: None,
         }
@@ -145,6 +152,9 @@ impl Fence {
                 "preferred_origin must be finite when present".to_owned(),
             ));
         }
+        if let Some(icon) = self.custom_icon.as_deref() {
+            validate_custom_icon(icon)?;
+        }
         self.appearance.validate()
     }
 }
@@ -159,6 +169,30 @@ pub fn validate_fence_name(name: &str) -> Result<(), DomainError> {
         ));
     }
     Ok(())
+}
+
+/// Validate an optional custom fence icon.
+pub fn validate_custom_icon(icon: &str) -> Result<(), DomainError> {
+    let trimmed = icon.trim();
+    let count = trimmed.chars().count();
+    if !(1..=MAX_FENCE_ICON_CHARS).contains(&count) || trimmed.chars().any(char::is_control) {
+        return Err(DomainError::InvalidAppearance(
+            "custom icon must contain 1..=8 non-control characters after trimming".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Sanitize a loaded custom icon without failing the whole layout.
+#[must_use]
+pub fn sanitize_custom_icon(icon: Option<&str>) -> Option<String> {
+    let cleaned: String = icon?
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(MAX_FENCE_ICON_CHARS)
+        .collect();
+    (!cleaned.is_empty()).then_some(cleaned)
 }
 
 /// Sanitize a loaded fence name without failing the whole layout.

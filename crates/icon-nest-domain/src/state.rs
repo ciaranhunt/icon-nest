@@ -7,7 +7,7 @@ use crate::layout_engine::{
     assign_item, bring_fence_to_front, create_fence, delete_fence, delete_items_assignments,
     ensure_free_assignments, migrate_item_id, move_fence, move_free_item, move_item,
     prune_assignments_after_full_enumeration, remove_item_from_fence, rename_fence,
-    resize_fence_at, set_fence_appearance, set_fence_collapsed, set_fence_locked,
+    resize_fence_at, set_fence_appearance, set_fence_collapsed, set_fence_icon, set_fence_locked,
     set_free_item_position,
 };
 use crate::model::{
@@ -23,6 +23,7 @@ pub struct AppState {
     pub desktop_visible: bool,
     pub dirty: bool,
     pub read_only: bool,
+    classification_undo: Option<Layout>,
 }
 
 impl AppState {
@@ -35,6 +36,7 @@ impl AppState {
             desktop_visible: true,
             dirty: false,
             read_only: false,
+            classification_undo: None,
         }
     }
 
@@ -129,6 +131,10 @@ impl AppState {
             }
             DomainCommand::SetFenceAppearance { id, appearance } => {
                 set_fence_appearance(&mut self.layout, id, appearance)?;
+                self.mark_dirty(&mut effects);
+            }
+            DomainCommand::SetFenceIcon { id, icon } => {
+                set_fence_icon(&mut self.layout, id, icon.as_deref())?;
                 self.mark_dirty(&mut effects);
             }
             DomainCommand::BringFenceToFront { id } => {
@@ -256,6 +262,48 @@ impl AppState {
                     self.mark_dirty(&mut effects);
                 }
                 effects.push(DomainEffect::SetStartWithWindows(enabled));
+            }
+            DomainCommand::AutoClassify => {
+                let before = self.layout.clone();
+                let outcome =
+                    crate::classification::auto_classify(&mut self.layout, self.items.values())?;
+                if self.layout != before {
+                    self.classification_undo = Some(before);
+                    self.mark_dirty(&mut effects);
+                    effects.push(DomainEffect::Notify {
+                        level: NotifyLevel::Info,
+                        message: format!(
+                            "已自动分类 {} 个项目，新建 {} 个分区",
+                            outcome.moved_items, outcome.created_fences
+                        ),
+                    });
+                } else {
+                    effects.push(DomainEffect::Notify {
+                        level: NotifyLevel::Info,
+                        message: "桌面项目已按类型归类".to_owned(),
+                    });
+                }
+            }
+            DomainCommand::UndoAutoClassify => {
+                if let Some(previous) = self.classification_undo.take() {
+                    let existing: std::collections::HashSet<ItemId> =
+                        self.items.keys().cloned().collect();
+                    let mut restored = previous;
+                    restored
+                        .assignments
+                        .retain(|assignment| existing.contains(&assignment.item_id));
+                    self.layout = restored;
+                    self.mark_dirty(&mut effects);
+                    effects.push(DomainEffect::Notify {
+                        level: NotifyLevel::Info,
+                        message: "已撤销上次自动分类".to_owned(),
+                    });
+                } else {
+                    effects.push(DomainEffect::Notify {
+                        level: NotifyLevel::Warning,
+                        message: "没有可撤销的自动分类".to_owned(),
+                    });
+                }
             }
         }
         Ok(effects)

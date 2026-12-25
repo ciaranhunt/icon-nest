@@ -10,8 +10,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetWindowLongPtrW, HWND_BOTTOM, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_ENDSESSION,
-    WM_QUERYENDSESSION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, WM_ENDSESSION, WM_QUERYENDSESSION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST,
 };
 
 use crate::{DesktopHost, PlatformError};
@@ -69,6 +70,34 @@ pub(super) fn attach_overlay(hwnd: HWND, monitor: &MonitorSnapshot) -> Result<()
         )
     }
     .map_err(|error| PlatformError::Io(format!("SetWindowPos overlay failed: {error}")))
+}
+
+/// Activate an overlay for keyboard input while keeping it below normal apps.
+///
+/// `SetForegroundWindow` alone can raise the window above application windows.
+/// Immediately placing it back at `HWND_BOTTOM` keeps the desktop canvas at
+/// the desktop layer while still receiving keyboard input for rename/delete.
+pub fn activate_overlay(window: RawWindowHandle) -> Result<(), PlatformError> {
+    let hwnd = raw_to_hwnd(window)?;
+    if hwnd.0.is_null() {
+        return Err(PlatformError::InvalidInput(
+            "overlay HWND is null".to_owned(),
+        ));
+    }
+    // SAFETY: `hwnd` is a live overlay window on the calling thread.
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+        SetWindowPos(
+            hwnd,
+            Some(HWND_BOTTOM),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+        )
+    }
+    .map_err(|error| PlatformError::Io(format!("activate overlay failed: {error}")))
 }
 
 /// Show or hide an overlay without activating it.

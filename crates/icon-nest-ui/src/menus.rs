@@ -22,6 +22,8 @@ pub enum MenuAction {
     ToggleFenceCollapsed(FenceId, bool),
     ToggleFenceLocked(FenceId, bool),
     EditFenceAppearance(FenceId),
+    SetFenceIcon(FenceId, Option<String>),
+    EditFenceIcon(FenceId),
     DeleteFence(FenceId),
     CollapseAll(bool),
     LockAll(bool),
@@ -31,6 +33,8 @@ pub enum MenuAction {
     MoveSelectedToFence(FenceId),
     RemoveSelectedFromFence,
     ToggleFencesVisible,
+    AutoClassify,
+    UndoAutoClassify,
     RestoreNativeDesktop,
     ToggleStartWithWindows(bool),
     Exit,
@@ -123,6 +127,40 @@ fn fence_title_menu(context: &MenuContext<'_>) -> Vec<MenuItem> {
             MenuAction::EditFenceAppearance(fence.id),
         ),
     ];
+
+    let mut icon_children = Vec::new();
+    for (glyph, label) in [
+        ("📁", "文件夹"),
+        ("📄", "文档"),
+        ("🖼", "图片"),
+        ("🎵", "音乐"),
+        ("🎬", "视频"),
+        ("🚀", "程序"),
+        ("🎮", "游戏"),
+        ("💼", "工作"),
+        ("⭐", "收藏"),
+        ("📦", "压缩包"),
+    ] {
+        icon_children.push(MenuItem::action(
+            format!("{glyph}  {label}"),
+            MenuAction::SetFenceIcon(fence.id, Some(glyph.to_owned())),
+        ));
+    }
+    icon_children.push(MenuItem::action(
+        text(TextKey::ClearIcon),
+        MenuAction::SetFenceIcon(fence.id, None),
+    ));
+    icon_children.push(MenuItem::action(
+        "自定义…",
+        MenuAction::EditFenceIcon(fence.id),
+    ));
+    items.push(MenuItem {
+        label: text(TextKey::CustomIcon).to_owned(),
+        action: None,
+        enabled: true,
+        disabled_reason: None,
+        children: icon_children,
+    });
 
     if fence.locked {
         items.push(MenuItem::disabled(
@@ -234,6 +272,11 @@ fn desktop_blank_menu(context: &MenuContext<'_>) -> Vec<MenuItem> {
     vec![
         MenuItem::action(text(TextKey::NewFence), MenuAction::NewFence),
         MenuItem::action(text(TextKey::Refresh), MenuAction::Refresh),
+        MenuItem::action(text(TextKey::AutoClassify), MenuAction::AutoClassify),
+        MenuItem::action(
+            text(TextKey::UndoAutoClassify),
+            MenuAction::UndoAutoClassify,
+        ),
         MenuItem::action(
             text(TextKey::CollapseExpandAll),
             MenuAction::CollapseAll(!all_collapsed),

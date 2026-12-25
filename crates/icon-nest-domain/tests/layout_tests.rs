@@ -198,6 +198,76 @@ fn item_move_out_and_rename_migration_keep_unique_orders() {
 }
 
 #[test]
+fn auto_classify_groups_items_sets_icons_and_undo_restores_layout() {
+    let layout = layout_with_monitors();
+    let mut state = icon_nest_domain::AppState::new(layout);
+    let mut report = item("report.pdf", ItemType::File);
+    report.display_name = "report.pdf".to_owned();
+    report.parsing_name = "report.pdf".to_owned();
+    let mut photo = item("photo.png", ItemType::File);
+    photo.display_name = "photo.png".to_owned();
+    photo.parsing_name = "photo.png".to_owned();
+    let folder = item("Projects", ItemType::Folder);
+    let shortcut = item("Browser", ItemType::Shortcut);
+    state.replace_items_after_full_enumeration(vec![report, photo, folder, shortcut]);
+    let before = state.layout.clone();
+
+    let effects = state.apply(DomainCommand::AutoClassify).unwrap();
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, icon_nest_domain::DomainEffect::PersistLayout))
+    );
+    assert!(state.layout.fences.iter().any(|fence| fence.name == "文档"));
+    assert!(state.layout.fences.iter().any(|fence| fence.name == "图片"));
+    assert!(
+        state
+            .layout
+            .fences
+            .iter()
+            .any(|fence| fence.name == "文件夹")
+    );
+    assert!(state.layout.fences.iter().any(|fence| fence.name == "程序"));
+    assert!(
+        state
+            .layout
+            .fences
+            .iter()
+            .any(|fence| fence.custom_icon.is_some())
+    );
+
+    state.apply(DomainCommand::UndoAutoClassify).unwrap();
+    assert_eq!(state.layout, before);
+    let no_undo = state.apply(DomainCommand::UndoAutoClassify).unwrap();
+    assert!(no_undo.iter().any(|effect| matches!(
+        effect,
+        icon_nest_domain::DomainEffect::Notify {
+            level: icon_nest_domain::NotifyLevel::Warning,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn custom_fence_icon_validates_and_persists_in_layout() {
+    let mut layout = layout_with_monitors();
+    let fence = layout_engine::create_fence(
+        &mut layout,
+        "primary",
+        LogicalPoint::new(40.0, 40.0),
+        LogicalSize::new(360.0, 260.0),
+        Some("图标"),
+    )
+    .unwrap();
+    layout_engine::set_fence_icon(&mut layout, fence.id, Some("⭐")).unwrap();
+    assert_eq!(layout.fences[0].custom_icon.as_deref(), Some("⭐"));
+    assert!(layout_engine::set_fence_icon(&mut layout, fence.id, Some("123456789")).is_err());
+    layout_engine::set_fence_icon(&mut layout, fence.id, None).unwrap();
+    assert_eq!(layout.fences[0].custom_icon, None);
+    validate_layout(&layout).unwrap();
+}
+
+#[test]
 fn normalize_repairs_duplicates_orphans_orders_and_primary_monitor() {
     let mut layout = layout_with_monitors();
     layout.monitors[0].is_primary = false;

@@ -68,6 +68,7 @@ pub(crate) fn next_utf16_boundary(value: &str, index: usize) -> usize {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RenameTarget {
     Fence(FenceId),
+    FenceIcon(FenceId),
     Item(ItemId),
 }
 

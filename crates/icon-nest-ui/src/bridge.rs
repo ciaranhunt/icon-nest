@@ -440,6 +440,8 @@ impl UiBridge {
                 self.appearance_editor = Some(id);
                 return Ok(Vec::new());
             }
+            MenuAction::SetFenceIcon(id, icon) => DomainCommand::SetFenceIcon { id, icon },
+            MenuAction::EditFenceIcon(_) => return Ok(Vec::new()),
             MenuAction::DeleteFence(id) => DomainCommand::DeleteFence { id },
             MenuAction::CollapseAll(collapsed) => {
                 DomainCommand::SetAllFencesCollapsed { collapsed }
@@ -475,6 +477,8 @@ impl UiBridge {
             MenuAction::ToggleFencesVisible => {
                 return self.toggle_fences_visibility().map(|()| Vec::new());
             }
+            MenuAction::AutoClassify => DomainCommand::AutoClassify,
+            MenuAction::UndoAutoClassify => DomainCommand::UndoAutoClassify,
             MenuAction::RestoreNativeDesktop => {
                 self.restore_and_prepare_exit()?;
                 return Ok(Vec::new());

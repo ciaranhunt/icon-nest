@@ -4,6 +4,7 @@
 //! dependencies. It owns persisted layout data, geometry, commands, state
 //! reduction, and crash-safe persistence.
 
+pub mod classification;
 pub mod commands;
 pub mod error;
 pub mod events;
@@ -16,6 +17,7 @@ pub mod state;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub use classification::{AutoClassifyOutcome, ItemCategory, auto_classify, classify_item};
 pub use commands::{DomainCommand, DomainEffect, NotifyLevel};
 pub use error::DomainError;
 pub use events::{DesktopEvent, ItemRename, ItemsChanged};
@@ -32,12 +34,12 @@ pub use layout_engine::{
     ensure_free_assignments, hit_test_fence, migrate_item_id, move_fence, move_free_item,
     move_item, prune_assignments_after_full_enumeration, reconcile_monitors,
     remove_item_from_fence, rename_fence, resize_fence, resize_fence_at, set_fence_appearance,
-    set_fence_collapsed, set_fence_locked, set_free_item_position,
+    set_fence_collapsed, set_fence_icon, set_fence_locked, set_free_item_position,
 };
 pub use model::{
     AppSettings, DEFAULT_FENCE_NAME, DesktopItem, Fence, FenceAppearance, FenceId, ItemAssignment,
-    ItemCapabilities, ItemId, ItemType, Layout, MonitorKey, MonitorSnapshot, TakeoverSession,
-    TakeoverStatus, UNNAMED_ITEM_LABEL,
+    ItemCapabilities, ItemId, ItemType, Layout, MAX_FENCE_ICON_CHARS, MonitorKey, MonitorSnapshot,
+    TakeoverSession, TakeoverStatus, UNNAMED_ITEM_LABEL,
 };
 pub use persistence::{
     LayoutStore, LoadSource, LoadedLayout, TakeoverSessionStore, default_layout_path,

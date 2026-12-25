@@ -36,7 +36,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::app::{self, LaunchOutcome, bridge_from_loaded};
 use crate::bridge::{BridgeError, Toast, ToastKind, UiBridge};
-use crate::desktop_view::{DesktopInteractionController, FocusTarget};
+use crate::desktop_view::{DesktopInteraction, DesktopInteractionController, FocusTarget};
 use crate::i18n::{TextKey, domain_error_message, platform_error_message, text};
 use crate::menus::{MenuAction, MenuKind};
 use crate::theme::{ThemeMetrics, fence_visual_rect};
@@ -212,6 +212,7 @@ pub struct AppShell {
     pending_click_select: Option<ItemId>,
     locked_move_attempt: Option<(FenceId, LogicalPoint, bool)>,
     keyboard_item: Option<ItemId>,
+    desktop_content_hidden: bool,
     last_toast_count: usize,
     toast_deadline: Option<Instant>,
     outcome: Arc<Mutex<Option<LaunchOutcome>>>,
@@ -265,6 +266,7 @@ impl AppShell {
             pending_click_select: None,
             locked_move_attempt: None,
             keyboard_item: None,
+            desktop_content_hidden: false,
             last_toast_count: 0,
             toast_deadline: None,
             outcome,
@@ -296,6 +298,25 @@ impl AppShell {
 
     fn metrics_for(&self, monitor: &MonitorSnapshot) -> ThemeMetrics {
         ThemeMetrics::for_scale_factor(monitor.scale_factor)
+    }
+
+    fn toggle_desktop_content_hidden(&mut self, cx: &mut Context<Self>) {
+        self.desktop_content_hidden = !self.desktop_content_hidden;
+        self.controller.selection.clear();
+        self.controller.interaction = DesktopInteraction::Idle;
+        self.context_menu = None;
+        self.appearance_draft = None;
+        self.pending_delete_fence = None;
+        self.pending_click_select = None;
+        self.hovered_fence = None;
+        self.hovered_item = None;
+        let message = if self.desktop_content_hidden {
+            "已隐藏桌面图标，双击空白桌面恢复"
+        } else {
+            "已显示桌面图标"
+        };
+        self.bridge.push_toast(Toast::new(ToastKind::Info, message));
+        cx.notify();
     }
 
     fn sync_selection(&mut self) {
@@ -371,7 +392,9 @@ impl AppShell {
             .rename_draft
             .as_ref()
             .is_some_and(|draft| match &draft.target {
-                RenameTarget::Fence(fence_id) => !existing_fences.contains(fence_id),
+                RenameTarget::Fence(fence_id) | RenameTarget::FenceIcon(fence_id) => {
+                    !existing_fences.contains(fence_id)
+                }
                 RenameTarget::Item(item_id) => !self.bridge.state.items.contains_key(item_id),
             });
         if rename_is_stale {
@@ -863,11 +886,12 @@ impl AppShell {
             return;
         }
         let handle = overlay.window;
+        let raw = overlay.raw;
         cx.defer(move |cx| {
+            if activate {
+                let _ = icon_nest_platform::activate_overlay(raw);
+            }
             let _ = handle.update(cx, |view, window, cx| {
-                if activate {
-                    window.activate_window();
-                }
                 window.focus(&view.focus_handle, cx);
             });
         });
@@ -927,6 +951,32 @@ impl AppShell {
         self.bridge.cancel_appearance_preview();
     }
 
+    fn open_fence_icon_editor(&mut self, fence_id: FenceId) {
+        let Some(fence) = self
+            .bridge
+            .state
+            .layout
+            .fences
+            .iter()
+            .find(|fence| fence.id == fence_id)
+        else {
+            return;
+        };
+        self.rename_draft = Some(RenameDraft::new(
+            RenameTarget::FenceIcon(fence_id),
+            fence.custom_icon.clone().unwrap_or_default(),
+            "输入图标字符（如 ⭐）".to_owned(),
+            true,
+            false,
+        ));
+        self.controller.editing_name = Some(fence_id);
+        self.controller.focus = FocusTarget::Fence(fence_id);
+        self.context_menu = None;
+        self.appearance_draft = None;
+        self.pending_delete_fence = None;
+        self.bridge.cancel_appearance_preview();
+    }
+
     fn open_item_rename(&mut self, item_id: &str) {
         let Some(item) = self.bridge.state.items.get(item_id) else {
             return;
@@ -964,6 +1014,12 @@ impl AppShell {
                         name: trimmed.to_owned(),
                     });
                 }
+            }
+            RenameTarget::FenceIcon(fence_id) => {
+                let _ = self.bridge.dispatch(DomainCommand::SetFenceIcon {
+                    id: fence_id,
+                    icon: (!trimmed.is_empty()).then(|| trimmed.to_owned()),
+                });
             }
             RenameTarget::Item(item_id) => {
                 let unchanged = self
@@ -1119,6 +1175,9 @@ impl AppShell {
                 if let Some(fence_id) = pending {
                     self.open_fence_rename(fence_id);
                 }
+            }
+            MenuAction::EditFenceIcon(fence_id) => {
+                self.open_fence_icon_editor(fence_id);
             }
             MenuAction::EditFenceAppearance(fence_id) => {
                 let _ = self

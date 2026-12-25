@@ -12,7 +12,7 @@ use crate::layout::{
 };
 use crate::model::{
     DEFAULT_FENCE_NAME, DesktopItem, Fence, FenceAppearance, FenceId, ItemAssignment, ItemId,
-    Layout, MonitorKey, MonitorSnapshot, validate_fence_name,
+    Layout, MonitorKey, MonitorSnapshot, validate_custom_icon, validate_fence_name,
 };
 
 /// Fallback work area used only when a layout has no monitor snapshots yet.
@@ -254,6 +254,21 @@ pub fn set_fence_appearance(
     appearance.validate()?;
     let fence = fence_mut(layout, id)?;
     fence.appearance = appearance;
+    Ok(())
+}
+
+/// Update a fence's optional custom title icon. Allowed while locked.
+pub fn set_fence_icon(
+    layout: &mut Layout,
+    id: FenceId,
+    icon: Option<&str>,
+) -> Result<(), DomainError> {
+    let normalized = icon.map(str::trim).filter(|icon| !icon.is_empty());
+    if let Some(icon) = normalized {
+        validate_custom_icon(icon)?;
+    }
+    let fence = fence_mut(layout, id)?;
+    fence.custom_icon = normalized.map(str::to_owned);
     Ok(())
 }
 

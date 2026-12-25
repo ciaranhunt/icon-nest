@@ -8,8 +8,8 @@ use crate::geometry::{
     LogicalRect, MAX_FENCE_SIZE, MIN_FENCE_HEIGHT, MIN_FENCE_WIDTH, clamp_origin, clamp_size,
 };
 use crate::model::{
-    Fence, FenceAppearance, ItemAssignment, Layout, MonitorSnapshot, sanitize_fence_name,
-    validate_fence_name,
+    Fence, FenceAppearance, ItemAssignment, Layout, MonitorSnapshot, sanitize_custom_icon,
+    sanitize_fence_name, validate_fence_name,
 };
 
 /// Result of normalizing a loaded layout, including human-readable diagnostics.
@@ -219,6 +219,13 @@ fn normalize_fences(
         if fence.appearance.validate().is_err() {
             warnings.push(format!("reset invalid appearance on fence '{}'", fence.id));
             fence.appearance = FenceAppearance::default();
+        }
+        if let Some(icon) = fence.custom_icon.as_deref() {
+            let sanitized = sanitize_custom_icon(Some(icon));
+            if sanitized.as_deref() != Some(icon) {
+                warnings.push(format!("sanitized custom icon on fence '{}'", fence.id));
+                fence.custom_icon = sanitized;
+            }
         }
 
         normalized.push(fence);

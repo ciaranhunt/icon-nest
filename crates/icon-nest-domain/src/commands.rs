@@ -41,6 +41,10 @@ pub enum DomainCommand {
         id: FenceId,
         appearance: FenceAppearance,
     },
+    SetFenceIcon {
+        id: FenceId,
+        icon: Option<String>,
+    },
     BringFenceToFront {
         id: FenceId,
     },
@@ -98,6 +102,8 @@ pub enum DomainCommand {
     SetStartWithWindows {
         enabled: bool,
     },
+    AutoClassify,
+    UndoAutoClassify,
 }
 
 /// Severity used for non-blocking UI feedback.
