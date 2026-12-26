@@ -5,6 +5,7 @@
 //! takeover lifecycle. Rendering and pointer/keyboard hit-testing live in the
 //! `overlay` child module.
 
+mod material;
 mod overlay;
 
 use crate::rename::{
@@ -182,6 +183,7 @@ struct OverlayInfo {
 }
 
 pub struct AppShell {
+    material: material::Source,
     bridge: UiBridge,
     controller: DesktopInteractionController,
     layout_store: LayoutStore,
@@ -236,6 +238,7 @@ impl AppShell {
                 ThemeMetrics::for_scale_factor(monitor.scale_factor)
             });
         Self {
+            material: Default::default(),
             bridge,
             controller: DesktopInteractionController::new(metrics),
             layout_store,
@@ -514,6 +517,7 @@ impl AppShell {
             return false;
         }
 
+        self.refresh_wallpaper(cx);
         let mut tray_events = Vec::new();
         if let Some(tray) = &self.tray {
             while let Ok(event) = tray.try_recv() {

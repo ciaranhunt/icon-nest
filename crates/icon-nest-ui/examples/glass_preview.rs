@@ -57,7 +57,7 @@ article:last-child{height:36px;box-shadow:inset 0 0 0 1px white}
                 css(g.face[1]),
                 g.radius,
                 css(g.rim),
-                css(g.reflection),
+                css(g.face[0]),
                 css(g.ink),
                 css(g.backing),
                 css(title),

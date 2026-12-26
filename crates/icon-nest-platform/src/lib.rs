@@ -12,9 +12,10 @@ mod windows;
 
 #[cfg(target_os = "windows")]
 pub use windows::{
-    IpcMessage, IpcServer, acquire_single_instance, activate_overlay, broadcast_restore,
-    broadcast_show, hide_console_window_if_owned, high_contrast_enabled, install_session_subclass,
-    running_elevated, set_overlay_visible,
+    IpcMessage, IpcServer, WallpaperFit, acquire_single_instance, activate_overlay,
+    broadcast_restore, broadcast_show, hide_console_window_if_owned, high_contrast_enabled,
+    install_session_subclass, running_elevated, set_overlay_visible, static_wallpaper,
+    wallpaper_revision,
 };
 
 use std::fmt;

@@ -190,7 +190,8 @@ pub fn running_elevated() -> bool {
 }
 
 pub use desktop_window::{
-    activate_overlay, high_contrast_enabled, install_session_subclass, set_overlay_visible,
+    WallpaperFit, activate_overlay, high_contrast_enabled, install_session_subclass,
+    set_overlay_visible, static_wallpaper, wallpaper_revision,
 };
 pub use single_instance::{
     IpcMessage, IpcServer, acquire_single_instance, broadcast_restore, broadcast_show,

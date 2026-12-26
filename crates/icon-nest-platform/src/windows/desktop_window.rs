@@ -9,11 +9,12 @@ use raw_window_handle::{RawWindowHandle, Win32WindowHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, HTCLIENT, HWND_BOTTOM, MA_NOACTIVATE, SW_HIDE,
-    SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_ENDSESSION,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_QUERYENDSESSION,
-    WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
+    GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, HTCLIENT, HWND_BOTTOM, MA_NOACTIVATE,
+    SPI_SETDESKWALLPAPER, SPI_SETHIGHCONTRAST, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEACTIVATE,
+    WM_NCHITTEST, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WS_CAPTION, WS_EX_APPWINDOW,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
 };
 
 use crate::{DesktopHost, PlatformError};
@@ -211,6 +212,12 @@ unsafe extern "system" fn session_subclass_proc(
         // One transparent, frameless client covers the entire work area.
         // The canvas owns edge drags and activates itself after receiving the press.
         match msg {
+            WM_SETTINGCHANGE
+                if wparam.0 == SPI_SETDESKWALLPAPER.0 as usize
+                    || wparam.0 == SPI_SETHIGHCONTRAST.0 as usize =>
+            {
+                WALLPAPER_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             WM_NCHITTEST => return LRESULT(HTCLIENT as isize),
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
             // GPUI counts DOWN messages itself. A CS_DBLCLKS class substitutes
@@ -261,4 +268,64 @@ pub fn high_contrast_enabled() -> bool {
         )
     };
     result.is_ok() && settings.dwFlags.contains(HCF_HIGHCONTRASTON)
+}
+
+// Coalesce broadcasts to every monitor HWND without doing COM or file I/O in WndProc.
+static WALLPAPER_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub fn wallpaper_revision() -> u64 {
+    WALLPAPER_REVISION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WallpaperFit {
+    Fill,
+    Stretch,
+}
+
+/// Only a static image common to all displays has an unambiguous mapping here.
+pub fn static_wallpaper() -> Option<(std::path::PathBuf, WallpaperFit)> {
+    use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::{
+        DSS_DISABLED_BY_REMOTE_SESSION, DSS_SLIDESHOW, DWPOS_FILL, DWPOS_STRETCH, DesktopWallpaper,
+        IDesktopWallpaper,
+    };
+    use windows::core::PCWSTR;
+
+    let _com = super::com::ComGuard::enter().ok()?;
+    // SAFETY: COM remains initialized until the interface is released. The
+    // Shell allocates the string, which is copied and freed on this thread.
+    unsafe {
+        let desktop: IDesktopWallpaper =
+            CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL).ok()?;
+        if desktop.GetStatus().ok()?.0 & (DSS_SLIDESHOW.0 | DSS_DISABLED_BY_REMOTE_SESSION.0) != 0 {
+            return None;
+        }
+        let fit = match desktop.GetPosition().ok()? {
+            DWPOS_FILL => WallpaperFit::Fill,
+            DWPOS_STRETCH => WallpaperFit::Stretch,
+            _ => return None,
+        };
+        let raw = desktop.GetWallpaper(PCWSTR::null()).ok()?;
+        if raw.is_null() {
+            return None;
+        }
+        let path = raw.to_string();
+        CoTaskMemFree(Some(raw.0.cast()));
+        let path = std::path::PathBuf::from(path.ok()?);
+        // Limit wallpaper loads to fixed drives, excluding mapped network shares.
+        let Some(std::path::Component::Prefix(prefix)) = path.components().next() else {
+            return None;
+        };
+        let std::path::Prefix::Disk(letter) = prefix.kind() else {
+            return None;
+        };
+        let root = [letter as u16, 58, 92, 0];
+        if !path.is_absolute()
+            || windows::Win32::Storage::FileSystem::GetDriveTypeW(PCWSTR(root.as_ptr())) != 3
+        {
+            return None;
+        }
+        Some((path, fit))
+    }
 }

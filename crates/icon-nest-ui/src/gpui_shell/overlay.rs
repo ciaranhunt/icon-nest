@@ -168,6 +168,7 @@ enum ReleaseKind {
 }
 
 pub(super) struct OverlayView {
+    materials: super::material::Materials,
     pub(super) shell: Entity<AppShell>,
     pub(super) monitor_key: String,
     pub(super) focus_handle: FocusHandle,
@@ -204,6 +205,7 @@ impl OverlayView {
             hover_control: None,
             press_ctrl: false,
             previous_press: None,
+            materials: Default::default(),
         }
     }
 }
@@ -264,6 +266,7 @@ impl OverlayView {
     fn build_children(&self, cx: &App) -> Vec<AnyElement> {
         let shell = self.shell.read(cx);
         let contrast = icon_nest_platform::high_contrast_enabled();
+        self.materials.retain(shell);
         let mut children = Vec::new();
         let work_area = monitor_work_area(shell, &self.monitor_key);
         let metrics = monitor_metrics(shell, &self.monitor_key);
@@ -464,8 +467,18 @@ impl OverlayView {
             .w(px(rect.width))
             .h(px(rect.height))
             .rounded(px(glass.radius))
-            .overflow_hidden()
-            .bg(gradient(148.0, glass.face));
+            .overflow_hidden();
+        container = if contrast {
+            container.bg(rgba(glass.face[0]))
+        } else {
+            container.child(self.materials.surface(
+                fence.id,
+                glass,
+                rect,
+                shell.monitor(&self.monitor_key),
+                &shell.material,
+            ))
+        };
         // GPUI masks descendants to a rectangle. Keep every child inside
         // the curved face, including the partially scrolled last row.
         if let Some(color) = indicator {
