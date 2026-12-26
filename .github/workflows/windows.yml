@@ -100,6 +100,9 @@ jobs:
           & $compiler "/DAppVersion=$env:APP_VERSION" packaging\icon-nest.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Build running upgrade fixture
+        run: cargo build --locked --release -p icon-nest-platform --example upgrade_fixture
+
       - name: Smoke test ZIP, installation, reinstall and uninstall
         shell: pwsh
         run: ./packaging/smoke.ps1

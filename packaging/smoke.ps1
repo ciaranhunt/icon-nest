@@ -15,8 +15,8 @@ $before = (Get-FileHash $layout).Hash
 function Assert-Layout {
     if ((Get-FileHash $layout).Hash -ne $before) { throw 'Existing layout changed' }
 }
-function Invoke-Setup($file) {
-    $process = Start-Process -FilePath $file -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+function Invoke-Setup($file, $extra = '') {
+    $process = Start-Process -FilePath $file -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART $extra" -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw "$file failed with exit code $($process.ExitCode)" }
     Assert-Layout
 }
@@ -37,6 +37,22 @@ foreach ($pass in 1, 2) {
     if (!(Test-Path $shortcut)) { throw 'Missing Start menu shortcut' }
     Write-Host "Install pass $pass preserved layout and installed both binaries"
 }
+# Use the installed guard and a GPU-free main process with the real IPC server.
+$main = "$install\icon-nest.exe"
+Copy-Item "target\$env:CARGO_BUILD_TARGET\release\examples\upgrade_fixture.exe" $main -Force
+$running = Start-Process $main -PassThru
+$ready = "$env:RUNNER_TEMP\upgrade-ready"
+for ($i=0; $i -lt 100 -and !(Test-Path $ready); $i++) { Start-Sleep -Milliseconds 100 }
+$guard = Get-Process -Id ([int](Get-Content $ready))
+$decline = Start-Process $setup.Path -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+if ($decline.ExitCode -eq 0 -or $running.HasExited -or $guard.HasExited) { throw 'Setup did not respect missing consent' }
+Assert-Layout
+Write-Host 'Without consent both processes remained running and layout was unchanged'
+Invoke-Setup $setup.Path '/EXITICONNEST=1'
+if (!$running.WaitForExit(5000) -or $running.ExitCode -ne 0 -or !$guard.WaitForExit(5000)) { throw 'Graceful shutdown failed' }
+if ((Get-Content "$env:RUNNER_TEMP\upgrade-session.json" -Raw | ConvertFrom-Json).status -ne 'restored') { throw 'Session not restored' }
+Test-Binaries $install
+Write-Host 'Running upgrade passed with real IPC and watchdog, restored marker, both binaries and unchanged layout'
 $uninstaller = Get-ChildItem "$install\unins*.exe" -File | Select-Object -First 1
 Invoke-Setup $uninstaller.FullName
 foreach ($path in "$install\icon-nest.exe", "$install\icon-nest-guard.exe", $shortcut) {
