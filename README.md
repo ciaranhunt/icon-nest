@@ -15,10 +15,13 @@ Icon Nest 是一个面向 Windows 10/11 的桌面图标整理工具，目标体�
 - 图标在分区间、自由桌面与分区之间拖动，显示目标高亮和插入位置；支持与 Windows Explorer 之间的拖入和 OLE 拖出。
 - Windows Shell PIDL 枚举、文件系统与虚拟项目能力位、高 DPI 图标提取及异步缓存，提取失败使用占位图标。
 - 单实例互斥体与隐藏 IPC 窗口；正常启动唤醒已有实例，`--autostart` 重复启动静默退出，`--restore` 请求运行中实例恢复并在超时后回退到无界面恢复。
-- 托盘菜单、桌面右键菜单中切换“随 Windows 启动”、接管会话标记、`icon-nest-guard` 恢复守护进程、Explorer 重启后重新接管、系统注销/关机时的会话子类恢复。
+- 托盘菜单、桌面右键菜单的“Icon Nest…”中切换“随 Windows 启动”、接管会话标记、`icon-nest-guard` 恢复守护进程、Explorer 重启后重新接管、系统注销/关机时的会话子类恢复。
 - 布局以 schema v1 持久化到用户配置目录，采用临时文件、同步写入、备份及损坏回退。
 
 ## 桌面操作
+
+- 右键桌面和分区中的图标会请求 Windows Shell 的经典菜单，包含系统提供的文件、文件夹和虚拟项目命令，例如回收站的“清空回收站”。按住 Shift 右键可请求扩展命令。实际项目取决于系统、选择集及已安装的 Shell 扩展，可能与 Windows 11 的精简菜单不同。
+- 右键桌面空白处可打开系统背景菜单，通过“Icon Nest…”进入新建分区、自动分类和启动设置。右键分区内空白处打开该分区设置。未锁定分区内的图标可以通过菜单移出，移动到其他分区可用拖放。应用不注册系统右键扩展。
 
 - 单击选择图标，直接双击打开。双击桌面空白处隐藏或恢复内容。分区内部空白处不会切换桌面显示。
 - 顶栏左侧“图标”可设置分区图标和内部排列方式，右侧齿轮可修改名称、外观、锁定状态或删除分区。
@@ -73,7 +76,7 @@ cargo build --release -p icon-nest-app -p icon-nest-guard
 
 Windows CI 在 `windows-2022` 上执行格式检查、Clippy、测试和 MSVC Release 构建。分支构建提供为期 14 天的 Actions 产物。推送与 workspace 版本匹配的版本标签时，GitHub Releases 会同时提供以下两个文件。
 
-- `icon-nest-<version>-windows-x64-setup.exe` 按当前用户安装到 `%LOCALAPPDATA%\Programs\Icon Nest`，创建开始菜单快捷方式。升级或卸载前请从托盘退出。卸载保留已有布局。
+- `icon-nest-<version>-windows-x64-setup.exe` 按当前用户安装到 `%LOCALAPPDATA%\Programs\Icon Nest`，创建开始菜单快捷方式。升级时如检测到运行中的程序，安装器会询问是否退出。完成页可选择启动 Icon Nest。卸载前请从托盘退出，卸载保留已有布局。
 - `icon-nest-<version>-windows-x64.zip` 为便携包。请将主程序与守护进程解压到同一目录。
 
 两种方式均包含 `icon-nest.exe` 和 `icon-nest-guard.exe`，共用当前用户的布局。CI 会校验两个程序的哈希和版本，执行安装、重装和卸载，并检查已有布局文件的哈希。
@@ -94,6 +97,13 @@ cargo build --workspace --target x86_64-pc-windows-gnu --offline
 ```
 
 实际执行结果、测试数量和仍需 Windows 实机确认的项目见 [验证记录](specs/001-desktop-icon-fences/verification.md)。当前实现已经能在 Linux 上完成自动测试，并能交叉构建 Windows PE 可执行文件；透明桌面层、原生图标接管、托盘、OLE 拖放、多显示器 DPI、真机恢复和性能指标仍需在 Windows 验证机上验收。
+
+## 运行中升级与验收
+
+- 点击安装时，选择 No 保留当前进程且不替换文件。选择 Yes 后，安装器请求主程序按正常退出流程保存布局并恢复桌面，然后等待主程序和安装目录中的 guard 释放文件。若进程无响应或文件仍被占用，安装器停止替换并提示手动退出后重试。安装完成后可取消勾选 “Start Icon Nest” 以保持退出。
+- 静默安装默认不关闭进程、不启动程序。仅当部署者明确允许退出时使用 `/VERYSILENT /SUPPRESSMSGBOXES /EXITICONNEST=1`。静默安装遇到未获同意或未释放的占用会返回退出码 7。
+- Windows CI 在独立用户环境中用测试主进程运行实际的单实例互斥锁和 IPC 服务，启动安装包自带的 guard，验证未授权关闭、仅 guard 文件被占用、授权退出和升级后程序哈希。测试主进程不启动 GPUI，不接管桌面。CI 只枚举虚拟项目的菜单，不执行清空或删除。
+- 真机验收时，先在分区中移动图标、改变尺寸并保留设置。分别测试拒绝、同意退出和完成页的启动选项，核对重启后的布局和桌面恢复。检查回收站、此电脑、文件、文件夹、多选及桌面空白菜单，测试子菜单、Esc 取消、双击和跨分区拖放。
 
 ## SDD 文档索引
 
