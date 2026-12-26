@@ -89,11 +89,28 @@ jobs:
           $archive = "package\icon-nest-$env:APP_VERSION-windows-x64.zip"
           Compress-Archive -Path .\package\icon-nest.exe, .\package\icon-nest-guard.exe -DestinationPath $archive -Force -ErrorAction Stop
 
+      - name: Build per-user installer
+        shell: pwsh
+        run: |
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $compiler)) {
+            choco install innosetup --yes --no-progress --version=6.4.3
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & $compiler "/DAppVersion=$env:APP_VERSION" packaging\icon-nest.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Smoke test ZIP, installation, reinstall and uninstall
+        shell: pwsh
+        run: ./packaging/smoke.ps1
+
       - name: Upload Windows package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: icon-nest-${{ env.APP_VERSION }}-windows-x64-${{ github.run_number }}
-          path: package/
+          path: |
+            package/*.zip
+            package/*-setup.exe
           if-no-files-found: error
           retention-days: 14
 
@@ -123,14 +140,16 @@ jobs:
           set -euo pipefail
           test "$RELEASE_TAG" = "v$APP_VERSION"
           archive="icon-nest-${APP_VERSION}-windows-x64.zip"
+          setup="icon-nest-${APP_VERSION}-windows-x64-setup.exe"
+          test -f "release/$setup"
           test -f "release/$archive"
-          notes="Windows x64 package containing icon-nest.exe and icon-nest-guard.exe. Built from commit $GITHUB_SHA."
+          notes="Windows x64 per-user installer and portable ZIP. Both include icon-nest.exe and icon-nest-guard.exe. Built from commit $GITHUB_SHA."
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "release/$archive" --clobber
+            gh release upload "$RELEASE_TAG" "release/$archive" "release/$setup" --clobber
           else
             args=(--title "Icon Nest $APP_VERSION" --generate-notes --notes "$notes" --verify-tag)
             if [[ "$APP_VERSION" == *-* ]]; then
               args+=(--prerelease)
             fi
-            gh release create "$RELEASE_TAG" "release/$archive" "${args[@]}"
+            gh release create "$RELEASE_TAG" "release/$archive" "release/$setup" "${args[@]}"
           fi
