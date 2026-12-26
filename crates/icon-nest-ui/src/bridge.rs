@@ -442,6 +442,9 @@ impl UiBridge {
             }
             MenuAction::SetFenceIcon(id, icon) => DomainCommand::SetFenceIcon { id, icon },
             MenuAction::EditFenceIcon(_) => return Ok(Vec::new()),
+            MenuAction::SetFenceIconAlignment(id, alignment) => {
+                DomainCommand::SetFenceIconAlignment { id, alignment }
+            }
             MenuAction::DeleteFence(id) => DomainCommand::DeleteFence { id },
             MenuAction::CollapseAll(collapsed) => {
                 DomainCommand::SetAllFencesCollapsed { collapsed }

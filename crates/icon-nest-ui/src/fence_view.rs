@@ -1,6 +1,7 @@
 use icon_nest_domain::{
-    Fence, FenceAppearance, FenceId, ItemAssignment, Layout, LogicalPoint, LogicalRect,
-    LogicalSize, MonitorSnapshot, TITLE_BAR_HEIGHT, icon_grid_position, visual_fence_height,
+    Fence, FenceAppearance, FenceIconAlignment, FenceId, ItemAssignment, Layout, LogicalPoint,
+    LogicalRect, LogicalSize, MonitorSnapshot, TITLE_BAR_HEIGHT, icon_grid_position_with_alignment,
+    visual_fence_height,
 };
 
 use crate::icon_view::IconViewModel;
@@ -29,6 +30,7 @@ pub struct FenceViewModel {
     pub content_rect: LogicalRect,
     pub expanded_size: LogicalSize,
     pub appearance: FenceAppearance,
+    pub icon_alignment: FenceIconAlignment,
     pub text_color: [u8; 4],
     pub state: FenceVisualState,
     pub icons: Vec<IconViewModel>,
@@ -82,6 +84,7 @@ impl FenceViewModel {
             content_rect,
             expanded_size: fence.size,
             appearance: fence.appearance.clone(),
+            icon_alignment: fence.icon_alignment,
             text_color: readable_text_color(&fence.appearance, palette),
             state: FenceVisualState {
                 focused: state.focused,
@@ -104,7 +107,8 @@ impl FenceViewModel {
 
     #[must_use]
     pub fn icon_position(&self, index: usize) -> LogicalPoint {
-        let local = icon_grid_position(index, self.content_rect.width);
+        let local =
+            icon_grid_position_with_alignment(index, self.content_rect.width, self.icon_alignment);
         LogicalPoint::new(
             self.content_rect.x + local.x,
             self.content_rect.y + local.y - self.scroll_offset_y,

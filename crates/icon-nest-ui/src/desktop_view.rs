@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use icon_nest_domain::{
-    DomainCommand, FenceId, ItemId, Layout, LogicalPoint, LogicalRect, LogicalSize,
-    MonitorSnapshot, TITLE_BAR_HEIGHT, clamp_origin, clamp_size,
+    DomainCommand, FenceIconAlignment, FenceId, ItemId, Layout, LogicalPoint, LogicalRect,
+    LogicalSize, MonitorSnapshot, TITLE_BAR_HEIGHT, clamp_origin, clamp_size,
 };
 
 use crate::theme::ThemeMetrics;
@@ -586,12 +586,30 @@ pub fn title_bar_contains(origin: LogicalPoint, width: f32, point: LogicalPoint)
 
 #[must_use]
 pub fn icon_rect_in_fence(
-    _fence_origin: LogicalPoint,
+    fence_origin: LogicalPoint,
     content_rect: LogicalRect,
     index: usize,
     metrics: ThemeMetrics,
 ) -> LogicalRect {
-    let grid = icon_nest_domain::icon_grid_position(index, content_rect.width);
+    icon_rect_in_fence_with_alignment(
+        fence_origin,
+        content_rect,
+        index,
+        metrics,
+        FenceIconAlignment::Left,
+    )
+}
+
+#[must_use]
+pub fn icon_rect_in_fence_with_alignment(
+    _fence_origin: LogicalPoint,
+    content_rect: LogicalRect,
+    index: usize,
+    metrics: ThemeMetrics,
+    alignment: FenceIconAlignment,
+) -> LogicalRect {
+    let grid =
+        icon_nest_domain::icon_grid_position_with_alignment(index, content_rect.width, alignment);
     LogicalRect::new(
         content_rect.x + grid.x,
         content_rect.y + grid.y,

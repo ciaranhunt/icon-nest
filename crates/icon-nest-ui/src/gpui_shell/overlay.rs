@@ -18,7 +18,8 @@ use gpui::{
 use icon_nest_domain::{
     DesktopItem, DomainCommand, FENCE_PADDING, Fence, FenceId, ICON_CELL_HEIGHT, ICON_CELL_WIDTH,
     ItemId, LogicalPoint, LogicalRect, LogicalSize, MIN_FENCE_HEIGHT, MonitorSnapshot,
-    TITLE_BAR_HEIGHT, clamp_origin, clamp_size, icon_grid_position, snap_origin,
+    TITLE_BAR_HEIGHT, clamp_origin, clamp_size, icon_columns, icon_grid_position_with_alignment,
+    snap_origin,
 };
 use raw_window_handle::HasWindowHandle;
 
@@ -630,7 +631,8 @@ impl OverlayView {
                 );
             } else {
                 for (index, item) in items.iter().enumerate() {
-                    let local = icon_grid_position(index, size.width);
+                    let local =
+                        icon_grid_position_with_alignment(index, size.width, fence.icon_alignment);
                     let y = local.y - scroll;
                     if y + ICON_CELL_HEIGHT < 0.0 || y > content_height {
                         continue;
@@ -2057,7 +2059,8 @@ fn fence_item_layouts(shell: &AppShell, fence: &Fence) -> Vec<(ItemId, LogicalRe
         .into_iter()
         .enumerate()
     {
-        let local = icon_grid_position(index, fence.size.width);
+        let local =
+            icon_grid_position_with_alignment(index, fence.size.width, fence.icon_alignment);
         let rect = LogicalRect::new(
             fence.origin.x + local.x,
             content_top + local.y - scroll,
@@ -2788,9 +2791,7 @@ fn drop_insert_line(
     item_count: usize,
     scroll: f32,
 ) -> LogicalRect {
-    let columns = ((fence.size.width - 2.0 * FENCE_PADDING).max(0.0) / ICON_CELL_WIDTH)
-        .floor()
-        .max(1.0) as usize;
+    let columns = icon_columns(fence.size.width);
     let index = insert_index.min(item_count);
     let (column, row) = if item_count == 0 {
         (0, 0)
@@ -2799,7 +2800,8 @@ fn drop_insert_line(
     } else {
         (index % columns, index / columns)
     };
-    let x = fence.origin.x + FENCE_PADDING + column as f32 * ICON_CELL_WIDTH;
+    let local = icon_grid_position_with_alignment(column, fence.size.width, fence.icon_alignment);
+    let x = fence.origin.x + local.x;
     let y =
         fence.origin.y + TITLE_BAR_HEIGHT + FENCE_PADDING + row as f32 * ICON_CELL_HEIGHT - scroll;
     LogicalRect::new(x, y, 4.0, ICON_CELL_HEIGHT - 8.0)

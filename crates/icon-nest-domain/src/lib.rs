@@ -22,10 +22,11 @@ pub use commands::{DomainCommand, DomainEffect, NotifyLevel};
 pub use error::DomainError;
 pub use events::{DesktopEvent, ItemRename, ItemsChanged};
 pub use geometry::{
-    DEFAULT_FENCE_HEIGHT, DEFAULT_FENCE_WIDTH, FENCE_PADDING, GRID_SIZE, ICON_CELL_HEIGHT,
-    ICON_CELL_WIDTH, LogicalPoint, LogicalPx, LogicalRect, LogicalSize, MAX_FENCE_SIZE,
-    MIN_FENCE_HEIGHT, MIN_FENCE_WIDTH, PixelRect, TITLE_BAR_HEIGHT, clamp_origin, clamp_size,
-    icon_grid_content_height, icon_grid_position, snap_origin, snap_size, snap_to_grid,
+    DEFAULT_FENCE_HEIGHT, DEFAULT_FENCE_WIDTH, FENCE_PADDING, FenceIconAlignment, GRID_SIZE,
+    ICON_CELL_HEIGHT, ICON_CELL_WIDTH, LogicalPoint, LogicalPx, LogicalRect, LogicalSize,
+    MAX_FENCE_SIZE, MIN_FENCE_HEIGHT, MIN_FENCE_WIDTH, PixelRect, TITLE_BAR_HEIGHT, clamp_origin,
+    clamp_size, icon_columns, icon_grid_content_height, icon_grid_position,
+    icon_grid_position_with_alignment, icon_grid_step, snap_origin, snap_size, snap_to_grid,
     visual_fence_height,
 };
 pub use layout::{normalize_layout, validate_layout};
@@ -34,7 +35,8 @@ pub use layout_engine::{
     ensure_free_assignments, hit_test_fence, migrate_item_id, move_fence, move_free_item,
     move_item, prune_assignments_after_full_enumeration, reconcile_monitors,
     remove_item_from_fence, rename_fence, resize_fence, resize_fence_at, set_fence_appearance,
-    set_fence_collapsed, set_fence_icon, set_fence_locked, set_free_item_position,
+    set_fence_collapsed, set_fence_icon, set_fence_icon_alignment, set_fence_locked,
+    set_free_item_position,
 };
 pub use model::{
     AppSettings, DEFAULT_FENCE_NAME, DesktopItem, Fence, FenceAppearance, FenceId, ItemAssignment,

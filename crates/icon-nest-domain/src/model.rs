@@ -4,8 +4,8 @@ use uuid::Uuid;
 use crate::SCHEMA_VERSION;
 use crate::error::DomainError;
 use crate::geometry::{
-    LogicalPoint, LogicalRect, LogicalSize, MAX_FENCE_SIZE, MIN_FENCE_HEIGHT, MIN_FENCE_WIDTH,
-    PixelRect,
+    FenceIconAlignment, LogicalPoint, LogicalRect, LogicalSize, MAX_FENCE_SIZE, MIN_FENCE_HEIGHT,
+    MIN_FENCE_WIDTH, PixelRect,
 };
 
 pub type FenceId = Uuid;
@@ -74,6 +74,9 @@ pub struct Fence {
     /// Optional short glyph/emoji shown in the fence title bar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_icon: Option<String>,
+    /// Horizontal icon alignment inside the fence content area.
+    #[serde(default)]
+    pub icon_alignment: FenceIconAlignment,
     /// Monitor to restore to after a temporarily disconnected monitor returns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_monitor_key: Option<MonitorKey>,
@@ -104,6 +107,7 @@ impl Fence {
             z_order,
             appearance,
             custom_icon: None,
+            icon_alignment: FenceIconAlignment::Left,
             preferred_monitor_key: None,
             preferred_origin: None,
         }

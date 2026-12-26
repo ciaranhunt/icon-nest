@@ -1,7 +1,8 @@
 use icon_nest_domain::{
-    DesktopItem, DomainCommand, DomainError, FenceAppearance, ItemAssignment, ItemCapabilities,
-    ItemType, Layout, LogicalPoint, LogicalRect, LogicalSize, MonitorSnapshot, PixelRect, geometry,
-    layout_engine, normalize_layout, validate_layout,
+    DesktopItem, DomainCommand, DomainError, FENCE_PADDING, FenceAppearance, FenceIconAlignment,
+    ICON_CELL_WIDTH, ItemAssignment, ItemCapabilities, ItemType, Layout, LogicalPoint, LogicalRect,
+    LogicalSize, MonitorSnapshot, PixelRect, geometry, icon_grid_position,
+    icon_grid_position_with_alignment, layout_engine, normalize_layout, validate_layout,
 };
 
 fn monitor(key: &str, primary: bool, x: i32, y: i32, width: u32, height: u32) -> MonitorSnapshot {
@@ -246,6 +247,18 @@ fn auto_classify_groups_items_sets_icons_and_undo_restores_layout() {
             ..
         }
     )));
+}
+
+#[test]
+fn fill_alignment_distributes_icon_columns_across_fence_width() {
+    let left = icon_grid_position(1, 360.0);
+    assert_eq!(left.x, FENCE_PADDING + ICON_CELL_WIDTH);
+
+    let fill = icon_grid_position_with_alignment(1, 360.0, FenceIconAlignment::Fill);
+    assert_eq!(fill.x, 136.0);
+    let last = icon_grid_position_with_alignment(2, 360.0, FenceIconAlignment::Fill);
+    assert_eq!(last.x, 260.0);
+    assert_eq!(last.x + ICON_CELL_WIDTH + FENCE_PADDING, 360.0);
 }
 
 #[test]

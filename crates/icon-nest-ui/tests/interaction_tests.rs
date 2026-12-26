@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
 use icon_nest_domain::{
-    AppState, DomainCommand, FenceAppearance, Layout, LogicalPoint, LogicalRect, LogicalSize,
-    MonitorSnapshot, PixelRect, TakeoverStatus,
+    AppState, DomainCommand, FenceAppearance, FenceIconAlignment, Layout, LogicalPoint,
+    LogicalRect, LogicalSize, MonitorSnapshot, PixelRect, TakeoverStatus,
 };
 use icon_nest_platform::{MockDesktopHost, mock_item};
 use icon_nest_ui::desktop_view::{
     BoxSelectionScope, DesktopInteraction, FocusTarget, ResizeEdge, icon_rect_in_fence,
+    icon_rect_in_fence_with_alignment,
 };
 use icon_nest_ui::{
     DesktopInteractionController, FenceViewModel, FenceVisualState, MenuAction, MenuContext,
@@ -216,6 +217,17 @@ fn fence_context_menu_disables_delete_when_locked_and_icon_menu_gates_capabiliti
             .iter()
             .any(|item| matches!(item.action, Some(MenuAction::EditFenceAppearance(_))))
     );
+    assert!(
+        items
+            .iter()
+            .any(|item| item.children.iter().any(|child| matches!(
+                child.action,
+                Some(MenuAction::SetFenceIconAlignment(
+                    _,
+                    FenceIconAlignment::Fill
+                ))
+            )))
+    );
 
     let icon_items = build_menu(
         MenuKind::Icon,
@@ -374,6 +386,53 @@ fn fence_icon_coordinates_apply_padding_exactly_once() {
     assert_eq!(
         icon_rect_in_fence(fence.origin, view.content_rect, 0, metrics,),
         LogicalRect::new(108.0, 144.0, 88.0, 96.0)
+    );
+}
+
+#[test]
+fn fence_fill_alignment_spreads_icon_columns_across_width() {
+    let mut layout = layout();
+    let fence = icon_nest_domain::layout_engine::create_fence(
+        &mut layout,
+        "primary",
+        LogicalPoint::new(96.0, 96.0),
+        LogicalSize::new(360.0, 260.0),
+        Some("铺满"),
+    )
+    .unwrap();
+    icon_nest_domain::layout_engine::set_fence_icon_alignment(
+        &mut layout,
+        fence.id,
+        FenceIconAlignment::Fill,
+    )
+    .unwrap();
+    let fence = layout
+        .fences
+        .iter()
+        .find(|candidate| candidate.id == fence.id)
+        .unwrap();
+    let metrics = ThemeMetrics::default();
+    let view = FenceViewModel::from_fence(
+        fence,
+        &layout,
+        Some(&monitor()),
+        metrics,
+        ThemePalette::default(),
+        FenceVisualState::default(),
+        Vec::new(),
+    );
+    assert_eq!(view.icon_position(0).x, 108.0);
+    assert_eq!(view.icon_position(1).x, 232.0);
+    assert_eq!(view.icon_position(2).x, 356.0);
+    assert_eq!(
+        icon_rect_in_fence_with_alignment(
+            fence.origin,
+            view.content_rect,
+            2,
+            metrics,
+            FenceIconAlignment::Fill,
+        ),
+        LogicalRect::new(356.0, 144.0, 88.0, 96.0)
     );
 }
 

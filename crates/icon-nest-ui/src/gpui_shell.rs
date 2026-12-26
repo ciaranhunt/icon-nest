@@ -26,7 +26,8 @@ use icon_nest_domain::{
     DEFAULT_FENCE_HEIGHT, DEFAULT_FENCE_NAME, DEFAULT_FENCE_WIDTH, DesktopEvent, DesktopItem,
     DomainCommand, DomainEffect, FENCE_PADDING, Fence, FenceAppearance, FenceId, ICON_CELL_HEIGHT,
     ICON_CELL_WIDTH, ItemId, LayoutStore, LoadedLayout, LogicalPoint, LogicalRect, LogicalSize,
-    MonitorSnapshot, TITLE_BAR_HEIGHT, clamp_origin, clamp_size, icon_grid_content_height,
+    MonitorSnapshot, TITLE_BAR_HEIGHT, clamp_origin, clamp_size, icon_columns,
+    icon_grid_content_height, icon_grid_step,
 };
 use icon_nest_platform::{
     DesktopHost, DragEffect, IconBitmap, IpcMessage, IpcServer, PlatformError, TrayEvent,
@@ -1578,11 +1579,11 @@ impl AppShell {
             return count;
         }
         let scroll = self.scroll_for(fence);
-        let usable = (fence.size.width - 2.0 * FENCE_PADDING).max(0.0);
-        let columns = ((usable / ICON_CELL_WIDTH).floor() as usize).max(1);
+        let columns = icon_columns(fence.size.width);
+        let step = icon_grid_step(fence.size.width, fence.icon_alignment);
         let content_x = point.x - fence.origin.x - FENCE_PADDING;
         let content_y = point.y - (fence.origin.y + TITLE_BAR_HEIGHT) - FENCE_PADDING + scroll;
-        let column = (content_x / ICON_CELL_WIDTH).floor() as isize;
+        let column = (content_x / step).floor() as isize;
         let row = (content_y / ICON_CELL_HEIGHT).floor().max(0.0) as usize;
         let column = column.clamp(0, columns.saturating_sub(1) as isize) as usize;
         (row.saturating_mul(columns) + column).min(count)

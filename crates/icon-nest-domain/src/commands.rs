@@ -1,7 +1,7 @@
 use uuid::Uuid;
 
 use crate::events::DesktopEvent;
-use crate::geometry::{LogicalPoint, LogicalSize};
+use crate::geometry::{FenceIconAlignment, LogicalPoint, LogicalSize};
 use crate::model::{FenceAppearance, FenceId, ItemId, ItemType};
 
 /// Commands accepted by the pure domain reducer.
@@ -44,6 +44,10 @@ pub enum DomainCommand {
     SetFenceIcon {
         id: FenceId,
         icon: Option<String>,
+    },
+    SetFenceIconAlignment {
+        id: FenceId,
+        alignment: FenceIconAlignment,
     },
     BringFenceToFront {
         id: FenceId,

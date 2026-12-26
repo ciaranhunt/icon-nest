@@ -25,6 +25,17 @@ pub const FENCE_PADDING: f32 = 12.0;
 /// Fixed title-bar height.
 pub const TITLE_BAR_HEIGHT: f32 = 36.0;
 
+/// How icons are aligned horizontally inside a fence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FenceIconAlignment {
+    /// Pack icon columns from the left edge with the normal cell width.
+    #[default]
+    Left,
+    /// Distribute icon columns evenly across the full content width.
+    Fill,
+}
+
 /// A point relative to its monitor's work-area origin.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 pub struct LogicalPoint {
@@ -384,11 +395,37 @@ pub fn icon_columns(content_width: LogicalPx) -> usize {
 /// Position of an icon in the fence's flow grid.
 #[must_use]
 pub fn icon_grid_position(index: usize, content_width: LogicalPx) -> LogicalPoint {
+    icon_grid_position_with_alignment(index, content_width, FenceIconAlignment::Left)
+}
+
+/// Horizontal distance between adjacent icon columns for an alignment mode.
+#[must_use]
+pub fn icon_grid_step(content_width: LogicalPx, alignment: FenceIconAlignment) -> LogicalPx {
+    let columns = icon_columns(content_width);
+    if alignment == FenceIconAlignment::Left || columns <= 1 {
+        return ICON_CELL_WIDTH;
+    }
+    let usable = (content_width - 2.0 * FENCE_PADDING).max(0.0);
+    let extra = (usable - columns as f32 * ICON_CELL_WIDTH).max(0.0);
+    ICON_CELL_WIDTH + extra / (columns - 1) as f32
+}
+
+/// Position of an icon in the fence's flow grid using an explicit alignment.
+#[must_use]
+pub fn icon_grid_position_with_alignment(
+    index: usize,
+    content_width: LogicalPx,
+    alignment: FenceIconAlignment,
+) -> LogicalPoint {
     let columns = icon_columns(content_width);
     let row = index / columns;
     let column = index % columns;
+    let step = match alignment {
+        FenceIconAlignment::Left => ICON_CELL_WIDTH,
+        FenceIconAlignment::Fill => icon_grid_step(content_width, alignment),
+    };
     LogicalPoint::new(
-        FENCE_PADDING + column as f32 * ICON_CELL_WIDTH,
+        FENCE_PADDING + column as f32 * step,
         FENCE_PADDING + row as f32 * ICON_CELL_HEIGHT,
     )
 }

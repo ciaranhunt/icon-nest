@@ -7,8 +7,8 @@ use crate::layout_engine::{
     assign_item, bring_fence_to_front, create_fence, delete_fence, delete_items_assignments,
     ensure_free_assignments, migrate_item_id, move_fence, move_free_item, move_item,
     prune_assignments_after_full_enumeration, remove_item_from_fence, rename_fence,
-    resize_fence_at, set_fence_appearance, set_fence_collapsed, set_fence_icon, set_fence_locked,
-    set_free_item_position,
+    resize_fence_at, set_fence_appearance, set_fence_collapsed, set_fence_icon,
+    set_fence_icon_alignment, set_fence_locked, set_free_item_position,
 };
 use crate::model::{
     DesktopItem, FenceId, ItemAssignment, ItemId, Layout, TakeoverSession, TakeoverStatus,
@@ -135,6 +135,10 @@ impl AppState {
             }
             DomainCommand::SetFenceIcon { id, icon } => {
                 set_fence_icon(&mut self.layout, id, icon.as_deref())?;
+                self.mark_dirty(&mut effects);
+            }
+            DomainCommand::SetFenceIconAlignment { id, alignment } => {
+                set_fence_icon_alignment(&mut self.layout, id, alignment)?;
                 self.mark_dirty(&mut effects);
             }
             DomainCommand::BringFenceToFront { id } => {

@@ -4,8 +4,8 @@ use uuid::Uuid;
 
 use crate::error::DomainError;
 use crate::geometry::{
-    LogicalPoint, LogicalRect, LogicalSize, TITLE_BAR_HEIGHT, clamp_origin, clamp_size,
-    snap_origin, snap_size,
+    FenceIconAlignment, LogicalPoint, LogicalRect, LogicalSize, TITLE_BAR_HEIGHT, clamp_origin,
+    clamp_size, snap_origin, snap_size,
 };
 use crate::layout::{
     NormalizedLayout, find_monitor, normalize_layout_with_monitors, primary_monitor,
@@ -269,6 +269,17 @@ pub fn set_fence_icon(
     }
     let fence = fence_mut(layout, id)?;
     fence.custom_icon = normalized.map(str::to_owned);
+    Ok(())
+}
+
+/// Update a fence's horizontal icon alignment. Allowed while locked.
+pub fn set_fence_icon_alignment(
+    layout: &mut Layout,
+    id: FenceId,
+    alignment: FenceIconAlignment,
+) -> Result<(), DomainError> {
+    let fence = fence_mut(layout, id)?;
+    fence.icon_alignment = alignment;
     Ok(())
 }
 

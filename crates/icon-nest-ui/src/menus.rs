@@ -1,4 +1,4 @@
-use icon_nest_domain::{Fence, FenceId, Layout, NotifyLevel};
+use icon_nest_domain::{Fence, FenceIconAlignment, FenceId, Layout, NotifyLevel};
 use icon_nest_platform::TrayMenuSpec;
 
 use crate::i18n::TextKey;
@@ -24,6 +24,7 @@ pub enum MenuAction {
     EditFenceAppearance(FenceId),
     SetFenceIcon(FenceId, Option<String>),
     EditFenceIcon(FenceId),
+    SetFenceIconAlignment(FenceId, FenceIconAlignment),
     DeleteFence(FenceId),
     CollapseAll(bool),
     LockAll(bool),
@@ -160,6 +161,33 @@ fn fence_title_menu(context: &MenuContext<'_>) -> Vec<MenuItem> {
         enabled: true,
         disabled_reason: None,
         children: icon_children,
+    });
+
+    let left_label = if fence.icon_alignment == FenceIconAlignment::Left {
+        format!("✓ {}", text(TextKey::AlignLeft))
+    } else {
+        text(TextKey::AlignLeft).to_owned()
+    };
+    let fill_label = if fence.icon_alignment == FenceIconAlignment::Fill {
+        format!("✓ {}", text(TextKey::AlignFill))
+    } else {
+        text(TextKey::AlignFill).to_owned()
+    };
+    items.push(MenuItem {
+        label: text(TextKey::IconAlignment).to_owned(),
+        action: None,
+        enabled: true,
+        disabled_reason: None,
+        children: vec![
+            MenuItem::action(
+                left_label,
+                MenuAction::SetFenceIconAlignment(fence.id, FenceIconAlignment::Left),
+            ),
+            MenuItem::action(
+                fill_label,
+                MenuAction::SetFenceIconAlignment(fence.id, FenceIconAlignment::Fill),
+            ),
+        ],
     });
 
     if fence.locked {
