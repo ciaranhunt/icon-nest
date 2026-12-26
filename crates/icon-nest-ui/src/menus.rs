@@ -8,6 +8,7 @@ use crate::i18n::text;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuKind {
     FenceTitle,
+    FenceIcons,
     Icon,
     DesktopBlank,
     Tray,
@@ -95,6 +96,7 @@ pub struct MenuContext<'a> {
 pub fn build_menu(kind: MenuKind, context: &MenuContext<'_>) -> Vec<MenuItem> {
     match kind {
         MenuKind::FenceTitle => fence_title_menu(context),
+        MenuKind::FenceIcons => fence_icons_menu(context),
         MenuKind::Icon => icon_menu(context),
         MenuKind::DesktopBlank => desktop_blank_menu(context),
         MenuKind::Tray => tray_menu(context),
@@ -129,6 +131,26 @@ fn fence_title_menu(context: &MenuContext<'_>) -> Vec<MenuItem> {
         ),
     ];
 
+    if fence.locked {
+        items.push(MenuItem::disabled(
+            text(TextKey::DeleteFence),
+            Some(MenuAction::DeleteFence(fence.id)),
+            text(TextKey::LockedFenceHint),
+        ));
+    } else {
+        items.push(MenuItem::action(
+            text(TextKey::DeleteFence),
+            MenuAction::DeleteFence(fence.id),
+        ));
+    }
+    items
+}
+
+fn fence_icons_menu(context: &MenuContext<'_>) -> Vec<MenuItem> {
+    let Some(fence) = context.fence else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
     let mut icon_children = Vec::new();
     for (glyph, label) in [
         ("📁", "文件夹"),
@@ -190,18 +212,6 @@ fn fence_title_menu(context: &MenuContext<'_>) -> Vec<MenuItem> {
         ],
     });
 
-    if fence.locked {
-        items.push(MenuItem::disabled(
-            text(TextKey::DeleteFence),
-            Some(MenuAction::DeleteFence(fence.id)),
-            text(TextKey::LockedFenceHint),
-        ));
-    } else {
-        items.push(MenuItem::action(
-            text(TextKey::DeleteFence),
-            MenuAction::DeleteFence(fence.id),
-        ));
-    }
     items
 }
 

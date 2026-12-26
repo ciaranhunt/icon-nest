@@ -9,10 +9,11 @@ use raw_window_handle::{RawWindowHandle, Win32WindowHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetWindowLongPtrW, HWND_BOTTOM, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, WM_ENDSESSION, WM_QUERYENDSESSION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST,
+    GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, HTCLIENT, HWND_BOTTOM, MA_NOACTIVATE, SW_HIDE,
+    SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_ENDSESSION,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_QUERYENDSESSION,
+    WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
 };
 
 use crate::{DesktopHost, PlatformError};
@@ -52,6 +53,14 @@ pub(super) fn attach_overlay(hwnd: HWND, monitor: &MonitorSnapshot) -> Result<()
     // SAFETY: `hwnd` is valid and the ex-style bit mask is well-formed.
     unsafe {
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
+        // An overlapped top-level HWND may acquire a default caption/frame.
+        // Only GPUI draws the fences. The shared monitor HWND has no chrome.
+        let frame = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_STYLE,
+            (frame & !((WS_CAPTION.0 | WS_THICKFRAME.0) as isize)) | WS_POPUP.0 as isize,
+        );
     }
 
     // SAFETY: All handles are valid; `area` is in physical pixels and
@@ -199,6 +208,18 @@ unsafe extern "system" fn session_subclass_proc(
     _refdata: usize,
 ) -> LRESULT {
     if uid == SESSION_SUBCLASS_ID {
+        // One transparent, frameless client covers the entire work area.
+        // The canvas owns edge drags and activates itself after receiving the press.
+        match msg {
+            WM_NCHITTEST => return LRESULT(HTCLIENT as isize),
+            WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+            // GPUI counts DOWN messages itself. A CS_DBLCLKS class substitutes
+            // DBLCLK for the second DOWN, so forward exactly one client press.
+            WM_LBUTTONDBLCLK => {
+                return unsafe { DefSubclassProc(hwnd, WM_LBUTTONDOWN, wparam, lparam) };
+            }
+            _ => {}
+        }
         if msg == WM_QUERYENDSESSION {
             return LRESULT(1);
         }

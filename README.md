@@ -18,6 +18,12 @@ Icon Nest 是一个面向 Windows 10/11 的桌面图标整理工具，目标体�
 - 托盘菜单、桌面右键菜单中切换“随 Windows 启动”、接管会话标记、`icon-nest-guard` 恢复守护进程、Explorer 重启后重新接管、系统注销/关机时的会话子类恢复。
 - 布局以 schema v1 持久化到用户配置目录，采用临时文件、同步写入、备份及损坏回退。
 
+## 桌面操作
+
+- 单击选择图标，直接双击打开。双击桌面空白处隐藏或恢复内容。分区内部空白处不会切换桌面显示。
+- 顶栏左侧“图标”可设置分区图标和内部排列方式，右侧齿轮可修改名称、外观、锁定状态或删除分区。
+- 拖动顶栏中部移动分区，拖动上、下边缘调整高度。锁定后需要先解锁。折叠分区悬停展开后，调整高度会保持展开。
+
 ## 架构
 
 工作区包含 5 个 crate：
@@ -65,7 +71,12 @@ cargo build --release -p icon-nest-app -p icon-nest-guard
 
 ## 发布流程
 
-推送与 workspace 版本匹配的标签（例如 `v0.1.0`）会触发 Windows 发布流程：`windows-2022` runner 完成格式检查、Clippy、测试和 MSVC Release 构建，生成包含 `icon-nest.exe` 与 `icon-nest-guard.exe` 的 `icon-nest-<version>-windows-x64.zip`，然后把压缩包发布到 GitHub Releases。
+Windows CI 在 `windows-2022` 上执行格式检查、Clippy、测试和 MSVC Release 构建。分支构建提供为期 14 天的 Actions 产物。推送与 workspace 版本匹配的版本标签时，GitHub Releases 会同时提供以下两个文件。
+
+- `icon-nest-<version>-windows-x64-setup.exe` 按当前用户安装到 `%LOCALAPPDATA%\Programs\Icon Nest`，创建开始菜单快捷方式。升级或卸载前请从托盘退出。卸载保留已有布局。
+- `icon-nest-<version>-windows-x64.zip` 为便携包。请将主程序与守护进程解压到同一目录。
+
+两种方式均包含 `icon-nest.exe` 和 `icon-nest-guard.exe`，共用当前用户的布局。CI 会校验两个程序的哈希和版本，执行安装、重装和卸载，并检查已有布局文件的哈希。
 
 标签版本必须与 `Cargo.toml` 中的 `workspace.package.version` 一致，否则工作流会在构建前失败。重复运行同一标签的发布工作流会覆盖同名 Release 资产。
 

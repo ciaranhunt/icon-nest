@@ -189,18 +189,16 @@ fn fence_context_menu_disables_delete_when_locked_and_icon_menu_gates_capabiliti
         .iter()
         .find(|item| item.id == fence.id)
         .unwrap();
-    let items = build_menu(
-        MenuKind::FenceTitle,
-        &MenuContext {
-            layout: &layout,
-            fence: Some(locked_fence),
-            selected_count: 0,
-            selected_can_rename: false,
-            selected_can_delete: false,
-            selected_in_fence: false,
-            fences_visible: true,
-        },
-    );
+    let context = MenuContext {
+        layout: &layout,
+        fence: Some(locked_fence),
+        selected_count: 0,
+        selected_can_rename: false,
+        selected_can_delete: false,
+        selected_in_fence: false,
+        fences_visible: true,
+    };
+    let items = build_menu(MenuKind::FenceTitle, &context);
     let delete = items
         .iter()
         .find(|item| matches!(item.action, Some(MenuAction::DeleteFence(_))))
@@ -216,6 +214,15 @@ fn fence_context_menu_disables_delete_when_locked_and_icon_menu_gates_capabiliti
         items
             .iter()
             .any(|item| matches!(item.action, Some(MenuAction::EditFenceAppearance(_))))
+    );
+    assert!(items.iter().all(|item| item.children.is_empty()));
+    let items = build_menu(MenuKind::FenceIcons, &context);
+    assert!(items.iter().all(|item| item.action.is_none()));
+    assert!(
+        items
+            .iter()
+            .flat_map(|item| &item.children)
+            .any(|item| matches!(item.action, Some(MenuAction::EditFenceIcon(_))))
     );
     assert!(
         items
@@ -750,4 +757,59 @@ fn removing_a_mixed_selection_is_atomic_and_skips_free_items() {
             .all(|a| a.fence_id.is_none())
     );
     icon_nest_domain::validate_layout(&bridge.state.layout).unwrap();
+}
+
+#[test]
+fn vertical_resize_and_move_survive_layout_reload() {
+    let mut state = AppState::new(layout());
+    let fence = icon_nest_domain::create_fence(
+        &mut state.layout,
+        "primary",
+        LogicalPoint::new(80.0, 160.0),
+        LogicalSize::new(320.0, 240.0),
+        Some("A"),
+    )
+    .unwrap();
+    let mut controller = DesktopInteractionController::default();
+    let area = monitor().logical_work_area();
+    for (edge, y, dy, expected_y, height) in [
+        (ResizeEdge::Top, 161.0, -48.0, 112.0, 288.0),
+        (ResizeEdge::Bottom, 399.0, 64.0, 112.0, 352.0),
+        (ResizeEdge::Bottom, 463.0, 900.0, 112.0, 928.0),
+        (ResizeEdge::Bottom, 1039.0, -576.0, 112.0, 352.0),
+    ] {
+        let current = &state.layout.fences[0];
+        controller.begin_fence_resize(
+            fence.id,
+            edge,
+            LogicalPoint::new(200.0, y),
+            current.origin,
+            current.size,
+        );
+        controller.update_pointer(LogicalPoint::new(200.0, y + dy));
+        state
+            .apply(controller.finish_fence_resize(&state.layout, area).unwrap())
+            .unwrap();
+        assert_eq!(state.layout.fences[0].origin.y, expected_y);
+        assert_eq!(state.layout.fences[0].size.height, height);
+    }
+    controller.begin_fence_move(
+        fence.id,
+        LogicalPoint::new(240.0, 128.0),
+        LogicalPoint::new(160.0, 16.0),
+    );
+    controller.update_pointer(LogicalPoint::new(240.0, 224.0));
+    state
+        .apply(controller.finish_fence_move(&state.layout, area).unwrap())
+        .unwrap();
+    let path = std::env::temp_dir().join(format!("icon-nest-{}.json", fence.id));
+    let store = icon_nest_domain::LayoutStore::new(&path);
+    store.save(&state.layout).unwrap();
+    let loaded = store.load().unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(
+        loaded.layout.fences[0].origin,
+        LogicalPoint::new(80.0, 208.0)
+    );
+    assert_eq!(loaded.layout.fences[0].size, LogicalSize::new(320.0, 352.0));
 }

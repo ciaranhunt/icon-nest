@@ -17,9 +17,8 @@ use gpui::{
 };
 use icon_nest_domain::{
     DesktopItem, DomainCommand, FENCE_PADDING, Fence, FenceId, ICON_CELL_HEIGHT, ICON_CELL_WIDTH,
-    ItemId, LogicalPoint, LogicalRect, LogicalSize, MIN_FENCE_HEIGHT, MonitorSnapshot,
-    TITLE_BAR_HEIGHT, clamp_origin, clamp_size, icon_columns, icon_grid_position_with_alignment,
-    snap_origin,
+    ItemId, LogicalPoint, LogicalRect, LogicalSize, MonitorSnapshot, TITLE_BAR_HEIGHT,
+    clamp_origin, icon_columns, icon_grid_position_with_alignment, snap_origin,
 };
 use raw_window_handle::HasWindowHandle;
 
@@ -87,6 +86,7 @@ enum HoverControl {
     Appearance(AppearanceControl),
     Confirm(ConfirmButton),
     Toast(usize),
+    Settings(FenceId, MenuKind),
     CollapseButton(FenceId),
     ResizeHandle(FenceId),
 }
@@ -121,8 +121,12 @@ enum OverlayClick {
     Consume,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum CanvasHit {
+    Settings {
+        fence_id: FenceId,
+        kind: MenuKind,
+    },
     Icon {
         item_id: ItemId,
         fence_id: Option<FenceId>,
@@ -171,6 +175,7 @@ pub(super) struct OverlayView {
     _window_subscriptions: Vec<Subscription>,
     hover_control: Option<HoverControl>,
     press_ctrl: bool,
+    previous_press: Option<CanvasHit>,
 }
 
 impl OverlayView {
@@ -198,6 +203,7 @@ impl OverlayView {
             _window_subscriptions: vec![blur_subscription],
             hover_control: None,
             press_ctrl: false,
+            previous_press: None,
         }
     }
 }
@@ -429,35 +435,20 @@ impl OverlayView {
             contrast,
         );
         let text_color = glass.ink;
-        let border_color = if let Some((valid, _)) = drop_state {
-            if valid {
-                rgba([34, 197, 94, 255])
+        let indicator = if let Some((valid, _)) = drop_state {
+            Some(if valid {
+                [34, 197, 94, 255]
             } else {
-                rgba([239, 68, 68, 255])
-            }
-        } else if locked_attempt || fence.locked {
-            rgba([245, 158, 11, 255])
-        } else if focused || moving_or_resizing {
-            rgba(palette.accent)
-        } else if dragged_from_here {
-            rgba(palette.selection_border)
+                [239, 68, 68, 255]
+            })
+        } else if locked_attempt {
+            Some([245, 158, 11, 255])
+        } else if focused || moving_or_resizing || dragged_from_here {
+            Some(palette.accent)
         } else {
-            rgba(glass.rim)
+            None
         };
 
-        // Keep the border out of layout. Changing focus must never move the
-        // title, cells or resize handles relative to the hit-test rectangles.
-        let strong = focused || drop_state.is_some() || moving_or_resizing || locked_attempt;
-        let mut rim = div()
-            .absolute()
-            .size_full()
-            .rounded(px(glass.radius))
-            .border_color(border_color);
-        rim = if strong {
-            rim.border_2()
-        } else {
-            rim.border_1()
-        };
         let mut container = div()
             .absolute()
             .left(px(rect.x))
@@ -466,37 +457,20 @@ impl OverlayView {
             .h(px(rect.height))
             .rounded(px(glass.radius))
             .overflow_hidden()
-            .bg(gradient(148.0, glass.face))
-            .child(rim);
-        if !contrast {
-            // Concentric strokes follow the user radius, including square corners.
-            container = container.shadow_lg();
-            for (offset, color) in [(1.0, [255, 255, 255, 57]), (2.0, [8, 23, 52, 37])] {
-                container = container.child(
-                    div()
-                        .absolute()
-                        .left(px(offset))
-                        .top(px(offset))
-                        .w(px(rect.width - 2.0 * offset))
-                        .h(px(rect.height - 2.0 * offset))
-                        .rounded(px((glass.radius - offset).max(0.0)))
-                        .border_1()
-                        .border_color(rgba(color)),
-                );
-            }
-            // Opposing glints stop at the tangent points of the corners.
-            let inset = glass.radius.max(3.0);
-            for (y, angle) in [(1.0, 90.0), (rect.height - 2.0, 270.0)] {
-                container = container.child(
-                    div()
-                        .absolute()
-                        .left(px(inset))
-                        .top(px(y))
-                        .w(px((rect.width - 2.0 * inset).max(0.0)))
-                        .h(px(1.0))
-                        .bg(gradient(angle, [glass.reflection, [255, 255, 255, 0]])),
-                );
-            }
+            .bg(gradient(148.0, glass.face));
+        // GPUI masks descendants to a rectangle. Keep every child inside
+        // the curved face, including the partially scrolled last row.
+        if let Some(color) = indicator {
+            container = container.child(
+                div()
+                    .absolute()
+                    .left(px(rect.width / 2.0 - 18.0))
+                    .top(px(1.0))
+                    .w(px(36.0))
+                    .h(px(2.0))
+                    .rounded(px(1.0))
+                    .bg(rgba(color)),
+            );
         }
 
         let mut title_backing = glass.backing;
@@ -511,14 +485,14 @@ impl OverlayView {
             .flex_row()
             .items_center()
             .justify_center()
-            .pl(px(40.0))
-            .pr(px(40.0))
+            .pl(px(64.0))
+            .pr(px(64.0))
             .child(
                 div()
                     .absolute()
-                    .left(px(3.0))
+                    .left(px(10.0))
                     .top(px(3.0))
-                    .w(px(rect.width - 6.0))
+                    .w(px(rect.width - 20.0))
                     .h(px(TITLE_BAR_HEIGHT - 6.0))
                     .rounded(px((glass.radius - 3.0).clamp(0.0, 15.0)))
                     .bg(rgba(title_backing)),
@@ -529,7 +503,7 @@ impl OverlayView {
                 || draft.target == RenameTarget::FenceIcon(fence.id)
         });
         if editing_this_fence && let Some(draft) = shell.rename_draft.as_ref() {
-            let editor_width = (rect.width - 96.0).clamp(90.0, 280.0);
+            let editor_width = (rect.width - 128.0).clamp(72.0, 280.0);
             title_bar = title_bar.child(render_rename_editor(draft, editor_width));
         } else {
             let mut title_content = div()
@@ -539,7 +513,7 @@ impl OverlayView {
                 .justify_center()
                 .gap(px(6.0))
                 .min_w(px(0.0))
-                .max_w(px((rect.width - 80.0).max(0.0)));
+                .max_w(px((rect.width - 128.0).max(0.0)));
             if let Some(icon) = fence.custom_icon.as_ref() {
                 title_content = title_content.child(
                     div()
@@ -570,10 +544,41 @@ impl OverlayView {
             title_bar = title_bar.child(title_content);
         }
 
+        for (kind, label) in [
+            (MenuKind::FenceIcons, "▦ 图标"),
+            (MenuKind::FenceTitle, "⚙"),
+        ] {
+            let button = settings_rect(rect, kind);
+            let active = self.hover_control == Some(HoverControl::Settings(fence.id, kind));
+            title_bar = title_bar.child(
+                div()
+                    .absolute()
+                    .left(px(button.x - rect.x))
+                    .top(px(button.y - rect.y))
+                    .w(px(button.width))
+                    .h(px(button.height))
+                    .rounded(px(10.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgba(if active { glass.ink } else { glass.backing }))
+                    .text_color(rgba(if active {
+                        [glass.backing[0], glass.backing[1], glass.backing[2], 255]
+                    } else {
+                        text_color
+                    }))
+                    .text_size(px(if kind == MenuKind::FenceTitle {
+                        17.0
+                    } else {
+                        12.0
+                    }))
+                    .child(label),
+            );
+        }
         let collapse_hovered = self.hover_control == Some(HoverControl::CollapseButton(fence.id));
         let collapse_button = div()
             .absolute()
-            .right(px(8.0))
+            .right(px(10.0))
             .top(px(6.0))
             .w(px(24.0))
             .h(px(24.0))
@@ -599,7 +604,7 @@ impl OverlayView {
         container = container.child(title_bar);
 
         if !visually_collapsed {
-            let content_height = (rect.height - TITLE_BAR_HEIGHT).max(0.0);
+            let content_height = (rect.height - TITLE_BAR_HEIGHT - 8.0).max(0.0);
             let mut content = div()
                 .absolute()
                 .left(px(0.0))
@@ -650,12 +655,18 @@ impl OverlayView {
             container = container.child(content);
         }
 
-        if hovered || moving_or_resizing {
-            for handle in resize_handle_elements(rect, visually_collapsed, palette.accent) {
-                container = container.child(handle);
-            }
+        if (hovered || moving_or_resizing) && !visually_collapsed && !fence.locked {
+            container = container.child(
+                div()
+                    .absolute()
+                    .left(px(rect.width / 2.0 - 16.0))
+                    .top(px(rect.height - 5.0))
+                    .w(px(32.0))
+                    .h(px(3.0))
+                    .rounded(px(1.5))
+                    .bg(rgba(glass.rim)),
+            );
         }
-
         container.into_any_element()
     }
 
@@ -995,6 +1006,12 @@ impl OverlayView {
                     },
                 }
             }
+            CanvasHit::Settings { fence_id, kind } => HoverResult {
+                control: Some(HoverControl::Settings(fence_id, kind)),
+                hovered_fence: Some(fence_id),
+                hovered_item: None,
+                cursor: CursorStyle::PointingHand,
+            },
             CanvasHit::FenceCollapse { fence_id } => HoverResult {
                 control: Some(HoverControl::CollapseButton(fence_id)),
                 hovered_fence: Some(fence_id),
@@ -1207,6 +1224,8 @@ impl OverlayView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let previous = self.previous_press.take();
+        cx.stop_propagation();
         if cx.has_active_drag() {
             return;
         }
@@ -1260,6 +1279,11 @@ impl OverlayView {
             return;
         }
 
+        let hit = hit_test_canvas(self.shell.read(cx), &monitor_key, point);
+        let double = pair_press(previous, &hit, event.click_count);
+        if !double {
+            self.previous_press = Some(hit.clone());
+        }
         self.press_ctrl = event.modifiers.control;
         self.shell.update(cx, |shell, cx| {
             shell.interaction_monitor = Some(monitor_key.clone());
@@ -1267,7 +1291,8 @@ impl OverlayView {
                 shell,
                 &monitor_key,
                 point,
-                event.click_count,
+                hit,
+                double,
                 event.modifiers.control,
                 cx,
             );
@@ -1405,8 +1430,8 @@ impl OverlayView {
                     }
                     cursor
                 }
-                DesktopInteraction::Dragging(_) => {
-                    shell.hovered_fence = None;
+                DesktopInteraction::Dragging(drag) => {
+                    shell.hovered_fence = drag.source_fence;
                     shell.hovered_item = None;
                     CursorStyle::OpenHand
                 }
@@ -1493,6 +1518,18 @@ impl OverlayView {
         let point = logical_point(position);
         let monitor_key = self.monitor_key.clone();
         let press_ctrl = self.press_ctrl;
+        if let Some(hit) = &self.previous_press {
+            let shell = self.shell.read(cx);
+            if hit_test_canvas(shell, &monitor_key, point) != *hit
+                || matches!(&shell.controller.interaction, DesktopInteraction::Dragging(drag) if drag.started)
+                || matches!(
+                    &shell.controller.interaction,
+                    DesktopInteraction::CreatingFence { started: true, .. }
+                )
+            {
+                self.previous_press = None;
+            }
+        }
 
         self.shell.update(cx, |shell, cx| {
             shell.interaction_monitor = Some(monitor_key.clone());
@@ -2099,14 +2136,22 @@ fn hit_test_canvas(shell: &AppShell, monitor_key: &str, point: LogicalPoint) -> 
         if !rect.contains_point(point) {
             continue;
         }
+        for kind in [MenuKind::FenceTitle, MenuKind::FenceIcons] {
+            if settings_rect(rect, kind).contains_point(point) {
+                return CanvasHit::Settings {
+                    fence_id: fence.id,
+                    kind,
+                };
+            }
+        }
+        if collapse_button_rect(rect).contains_point(point) {
+            return CanvasHit::FenceCollapse { fence_id: fence.id };
+        }
         if let Some(edge) = resize_edge_at(rect, visually_collapsed, point, metrics) {
             return CanvasHit::FenceResize {
                 fence_id: fence.id,
                 edge,
             };
-        }
-        if collapse_button_rect(rect).contains_point(point) {
-            return CanvasHit::FenceCollapse { fence_id: fence.id };
         }
         if fence_is_visually_collapsed(shell, fence) || point.y <= fence.origin.y + TITLE_BAR_HEIGHT
         {
@@ -2169,18 +2214,43 @@ fn bring_fence_to_front(shell: &mut AppShell, fence_id: FenceId) {
         .dispatch(DomainCommand::BringFenceToFront { id: fence_id });
 }
 
+// GPUI supplies system timing and spatial tolerance, but counts clicks
+// across different targets. Consume each matching pair only once.
+fn pair_press(previous: Option<CanvasHit>, hit: &CanvasHit, count: usize) -> bool {
+    count >= 2
+        && previous.as_ref() == Some(hit)
+        && matches!(
+            hit,
+            CanvasHit::Icon { .. } | CanvasHit::FenceTitle { .. } | CanvasHit::DesktopBlank
+        )
+}
+
 fn handle_canvas_left_down(
     shell: &mut AppShell,
     monitor_key: &str,
     point: LogicalPoint,
-    click_count: usize,
+    hit: CanvasHit,
+    double: bool,
     ctrl: bool,
     cx: &mut Context<AppShell>,
 ) {
     shell.pending_click_select = None;
     shell.locked_move_attempt = None;
 
-    match hit_test_canvas(shell, monitor_key, point) {
+    match hit {
+        CanvasHit::Settings { fence_id, kind } => {
+            bring_fence_to_front(shell, fence_id);
+            shell.controller.selection.clear();
+            shell.controller.focus = FocusTarget::Fence(fence_id);
+            shell.sync_selection();
+            shell.context_menu = Some(ContextMenuState {
+                monitor_key: monitor_key.to_owned(),
+                position: LogicalPoint::new(point.x, point.y + 20.0),
+                kind,
+                fence_id: Some(fence_id),
+            });
+            cx.notify();
+        }
         CanvasHit::FenceResize { fence_id, edge } => {
             bring_fence_to_front(shell, fence_id);
             shell.controller.selection.clear();
@@ -2247,7 +2317,7 @@ fn handle_canvas_left_down(
             else {
                 return;
             };
-            if click_count >= 2 {
+            if double {
                 let _ = shell.bridge.dispatch(DomainCommand::SetFenceCollapsed {
                     id: fence_id,
                     collapsed: !fence.collapsed,
@@ -2288,7 +2358,7 @@ fn handle_canvas_left_down(
             }
             shell.controller.focus = fence_id.map_or(FocusTarget::Desktop, FocusTarget::Fence);
             shell.keyboard_item = Some(item_id.clone());
-            if click_count >= 2 {
+            if double {
                 shell.controller.selection.select_only(item_id.clone());
                 shell.controller.interaction = DesktopInteraction::Idle;
                 shell.sync_selection();
@@ -2316,12 +2386,12 @@ fn handle_canvas_left_down(
         }
         CanvasHit::DesktopBlank => {
             if shell.desktop_content_hidden {
-                if click_count >= 2 {
+                if double {
                     shell.toggle_desktop_content_hidden(cx);
                 }
                 return;
             }
-            if click_count >= 2 {
+            if double {
                 shell.toggle_desktop_content_hidden(cx);
                 return;
             }
@@ -2357,7 +2427,8 @@ fn open_context_menu_at(
             shell.sync_selection();
             (MenuKind::Icon, fence_id)
         }
-        CanvasHit::FenceTitle { fence_id }
+        CanvasHit::Settings { fence_id, .. }
+        | CanvasHit::FenceTitle { fence_id }
         | CanvasHit::FenceCollapse { fence_id }
         | CanvasHit::FenceResize { fence_id, .. } => {
             bring_fence_to_front(shell, fence_id);
@@ -2561,6 +2632,19 @@ fn finish_fence_resize(shell: &mut AppShell, fence_id: FenceId, cx: &mut Context
             _ => true,
         };
         if changed {
+            // A collapsed fence temporarily expands on hover. Commit the
+            // expansion only for an actual height change, never a side drag.
+            if let DomainCommand::ResizeFence { id, size, .. } = &command
+                && layout
+                    .fences
+                    .iter()
+                    .any(|f| f.id == *id && f.collapsed && f.size.height != size.height)
+            {
+                let _ = shell.bridge.dispatch(DomainCommand::SetFenceCollapsed {
+                    id: *id,
+                    collapsed: false,
+                });
+            }
             let _ = shell.bridge.dispatch(command);
             shell.after_change(cx);
             return;
@@ -2704,46 +2788,13 @@ fn preview_fence_geometry(
             start_pointer,
             original_origin,
             original_size,
-        } if *fence_id == fence.id => {
-            let pointer = shell.controller.last_pointer;
-            let mut left = original_origin.x;
-            let mut top = original_origin.y;
-            let mut right = original_origin.x + original_size.width;
-            let mut bottom = original_origin.y + original_size.height;
-            let dx = pointer.x - start_pointer.x;
-            let dy = pointer.y - start_pointer.y;
-            match edge {
-                ResizeEdge::Left | ResizeEdge::TopLeft | ResizeEdge::BottomLeft => {
-                    left = (left + dx).min(right - metrics.minimum_fence_size.width);
-                }
-                ResizeEdge::Right | ResizeEdge::TopRight | ResizeEdge::BottomRight => {
-                    right = (right + dx).max(left + metrics.minimum_fence_size.width);
-                }
-                ResizeEdge::Top | ResizeEdge::Bottom => {}
-            }
-            match edge {
-                ResizeEdge::Top | ResizeEdge::TopLeft | ResizeEdge::TopRight => {
-                    top = (top + dy).min(bottom - metrics.minimum_fence_size.height);
-                }
-                ResizeEdge::Bottom | ResizeEdge::BottomLeft | ResizeEdge::BottomRight => {
-                    bottom = (bottom + dy).max(top + metrics.minimum_fence_size.height);
-                }
-                ResizeEdge::Left | ResizeEdge::Right => {}
-            }
-            let size = LogicalSize::new(
-                (right - left).max(metrics.minimum_fence_size.width),
-                if fence.collapsed {
-                    fence.size.height
-                } else {
-                    (bottom - top)
-                        .max(metrics.minimum_fence_size.height)
-                        .max(MIN_FENCE_HEIGHT)
-                },
-            );
-            let size = clamp_size(size, work_area);
-            let origin = clamp_origin(LogicalPoint::new(left, top), size, work_area);
-            (origin, size)
-        }
+        } if *fence_id == fence.id => shell.controller.resize_geometry(
+            *edge,
+            *start_pointer,
+            *original_origin,
+            *original_size,
+            work_area,
+        ),
         _ => (fence.origin, fence.size),
     }
 }
@@ -2844,79 +2895,12 @@ fn collapse_button_rect(fence_rect: LogicalRect) -> LogicalRect {
     LogicalRect::new(fence_rect.right() - 34.0, fence_rect.y + 6.0, 24.0, 24.0)
 }
 
-fn resize_handle_elements(rect: LogicalRect, collapsed: bool, accent: [u8; 4]) -> Vec<AnyElement> {
-    let mut handles = Vec::new();
-    let color = rgba([accent[0], accent[1], accent[2], 220]);
-    let side_height = if collapsed {
-        (rect.height - 12.0).max(8.0)
+fn settings_rect(rect: LogicalRect, kind: MenuKind) -> LogicalRect {
+    if kind == MenuKind::FenceIcons {
+        LogicalRect::new(rect.x + 10.0, rect.y + 6.0, 50.0, 24.0)
     } else {
-        (rect.height - 18.0).max(8.0)
-    };
-    handles.push(
-        div()
-            .absolute()
-            .left(px(1.0))
-            .top(px(6.0))
-            .w(px(2.0))
-            .h(px(side_height))
-            .rounded(px(1.0))
-            .bg(color)
-            .into_any_element(),
-    );
-    handles.push(
-        div()
-            .absolute()
-            .left(px(rect.width - 3.0))
-            .top(px(6.0))
-            .w(px(2.0))
-            .h(px(side_height))
-            .rounded(px(1.0))
-            .bg(color)
-            .into_any_element(),
-    );
-    if !collapsed {
-        handles.push(
-            div()
-                .absolute()
-                .left(px(6.0))
-                .top(px(1.0))
-                .w(px((rect.width - 12.0).max(8.0)))
-                .h(px(2.0))
-                .rounded(px(1.0))
-                .bg(color)
-                .into_any_element(),
-        );
-        handles.push(
-            div()
-                .absolute()
-                .left(px(6.0))
-                .top(px(rect.height - 3.0))
-                .w(px((rect.width - 12.0).max(8.0)))
-                .h(px(2.0))
-                .rounded(px(1.0))
-                .bg(color)
-                .into_any_element(),
-        );
-        for (x, y) in [
-            (1.0, 1.0),
-            (rect.width - 7.0, 1.0),
-            (1.0, rect.height - 7.0),
-            (rect.width - 7.0, rect.height - 7.0),
-        ] {
-            handles.push(
-                div()
-                    .absolute()
-                    .left(px(x))
-                    .top(px(y))
-                    .w(px(6.0))
-                    .h(px(6.0))
-                    .rounded(px(2.0))
-                    .bg(color)
-                    .into_any_element(),
-            );
-        }
+        LogicalRect::new(rect.right() - 60.0, rect.y + 6.0, 24.0, 24.0)
     }
-    handles
 }
 
 fn icon_image_for_item<'a>(
@@ -3131,8 +3115,13 @@ fn rename_editor_rect(
                 .iter()
                 .find(|fence| fence.id == *fence_id && fence.monitor_key == monitor_key)?;
             let rect = fence_visual_rect(fence.origin, fence.size, fence.collapsed, metrics);
-            let width = (rect.width - 96.0).clamp(90.0, 280.0);
-            Some(LogicalRect::new(rect.x + 10.0, rect.y + 5.0, width, 26.0))
+            let width = (rect.width - 128.0).clamp(72.0, 280.0);
+            Some(LogicalRect::new(
+                rect.x + (rect.width - width) / 2.0,
+                rect.y + 5.0,
+                width,
+                26.0,
+            ))
         }
         RenameTarget::Item(item_id) => {
             if shell.item_monitor_key(item_id, shell.primary_monitor_key().as_deref())
@@ -3914,4 +3903,58 @@ fn utf16_index_for_x(text: &str, width: f32, local_x: f32) -> usize {
         }
     }
     utf16_len(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pair_only_identical_targets_and_never_controls() {
+        let id = FenceId::new_v4();
+        for fence_id in [None, Some(id)] {
+            let icon = CanvasHit::Icon {
+                item_id: "app".into(),
+                fence_id,
+            };
+            assert!(!pair_press(None, &icon, 1));
+            assert!(pair_press(Some(icon.clone()), &icon, 2));
+            assert!(!pair_press(Some(icon.clone()), &CanvasHit::DesktopBlank, 2));
+            assert!(!pair_press(Some(CanvasHit::DesktopBlank), &icon, 2));
+        }
+        for hit in [
+            CanvasHit::FenceContent { fence_id: id },
+            CanvasHit::FenceCollapse { fence_id: id },
+            CanvasHit::Settings {
+                fence_id: id,
+                kind: MenuKind::FenceIcons,
+            },
+            CanvasHit::FenceResize {
+                fence_id: id,
+                edge: ResizeEdge::Top,
+            },
+        ] {
+            assert!(!pair_press(Some(hit.clone()), &hit, 2));
+            assert!(!pair_press(Some(hit), &CanvasHit::DesktopBlank, 2));
+        }
+        assert!(pair_press(
+            Some(CanvasHit::DesktopBlank),
+            &CanvasHit::DesktopBlank,
+            2
+        ));
+    }
+
+    #[test]
+    fn vertical_handles_and_title_controls_fit_minimum_width() {
+        let rect = LogicalRect::new(20.0, 20.0, 200.0, 120.0);
+        let metrics = ThemeMetrics::default();
+        for (y, edge) in [(21.0, ResizeEdge::Top), (139.0, ResizeEdge::Bottom)] {
+            let point = LogicalPoint::new(120.0, y);
+            assert_eq!(resize_edge_at(rect, false, point, metrics), Some(edge));
+            assert_eq!(resize_edge_at(rect, true, point, metrics), None);
+        }
+        assert!(settings_rect(rect, MenuKind::FenceIcons).right() < 120.0);
+        assert!(settings_rect(rect, MenuKind::FenceTitle).x > 120.0);
+        assert!(settings_rect(rect, MenuKind::FenceTitle).right() < collapse_button_rect(rect).x);
+    }
 }

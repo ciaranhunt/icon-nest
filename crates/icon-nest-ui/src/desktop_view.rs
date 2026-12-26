@@ -440,7 +440,29 @@ impl DesktopInteractionController {
         else {
             return None;
         };
-        let fence = layout.fences.iter().find(|fence| fence.id == fence_id)?;
+        layout.fences.iter().find(|fence| fence.id == fence_id)?;
+        let (origin, size) = self.resize_geometry(
+            edge,
+            start_pointer,
+            original_origin,
+            original_size,
+            work_area,
+        );
+        Some(DomainCommand::ResizeFence {
+            id: fence_id,
+            origin: (origin != original_origin).then_some(origin),
+            size,
+        })
+    }
+
+    pub(crate) fn resize_geometry(
+        &self,
+        edge: ResizeEdge,
+        start_pointer: LogicalPoint,
+        original_origin: LogicalPoint,
+        original_size: LogicalSize,
+        work_area: LogicalRect,
+    ) -> (LogicalPoint, LogicalSize) {
         let mut left = original_origin.x;
         let mut top = original_origin.y;
         let mut right = original_origin.x + original_size.width;
@@ -465,21 +487,15 @@ impl DesktopInteractionController {
             }
             ResizeEdge::Left | ResizeEdge::Right => {}
         }
-        let size = LogicalSize::new(
-            (right - left).max(self.metrics.minimum_fence_size.width),
-            if fence.collapsed {
-                fence.size.height
-            } else {
-                (bottom - top).max(self.metrics.minimum_fence_size.height)
-            },
-        );
-        let size = clamp_size(size, work_area);
+        // Clamp the dragged edge before computing the size. Clamping the
+        // origin afterwards alone would move the opposite edge on overshoot.
+        left = left.max(work_area.x);
+        top = top.max(work_area.y);
+        right = right.min(work_area.right());
+        bottom = bottom.min(work_area.bottom());
+        let size = clamp_size(LogicalSize::new(right - left, bottom - top), work_area);
         let origin = clamp_origin(LogicalPoint::new(left, top), size, work_area);
-        Some(DomainCommand::ResizeFence {
-            id: fence_id,
-            origin: (origin != original_origin).then_some(origin),
-            size,
-        })
+        (origin, size)
     }
 
     pub fn cancel(&mut self) -> bool {
