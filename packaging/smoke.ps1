@@ -26,9 +26,10 @@ function Test-Binaries($dir) {
         if ((Get-FileHash $exe).Hash -ne (Get-FileHash "package\$name.exe").Hash) { throw "$exe mismatch" }
         $actual = & $exe --version
         if ($LASTEXITCODE -ne 0 -or $actual -ne "$name $env:APP_VERSION") { throw "$exe failed" }
-        Write-Host "$dir -> $actual"
+        Write-Host "$dir -> $actual SHA256 $((Get-FileHash $exe).Hash)"
     }
 }
+Get-FileHash -Path $setup.Path, "package\$base.zip" | ForEach-Object { Write-Host "$($_.Path) SHA256 $($_.Hash)" }
 Expand-Archive "package\$base.zip" $portable
 Test-Binaries $portable
 foreach ($pass in 1, 2) {
