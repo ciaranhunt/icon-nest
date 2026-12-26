@@ -486,6 +486,7 @@ impl UiBridge {
                 self.restore_and_prepare_exit()?;
                 return Ok(Vec::new());
             }
+            MenuAction::ToggleDynamicIsland(enabled) => DomainCommand::SetDynamicIsland { enabled },
             MenuAction::ToggleStartWithWindows(enabled) => {
                 DomainCommand::SetStartWithWindows { enabled }
             }

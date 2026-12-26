@@ -4,6 +4,8 @@ use icon_nest_platform::PlatformError;
 /// Strongly typed user-facing string keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextKey {
+    EnableDynamicIsland,
+    DisableDynamicIsland,
     AppName,
     NewFence,
     Rename,
@@ -62,6 +64,8 @@ pub enum TextKey {
 #[must_use]
 pub const fn text(key: TextKey) -> &'static str {
     match key {
+        TextKey::EnableDynamicIsland => "启用灵动岛",
+        TextKey::DisableDynamicIsland => "关闭灵动岛",
         TextKey::AppName => "Icon Nest",
         TextKey::NewFence => "新建分区",
         TextKey::Rename => "重命名",
@@ -183,5 +187,15 @@ pub const fn notification_title(level: NotifyLevel) -> &'static str {
         NotifyLevel::Info => "提示",
         NotifyLevel::Warning => "注意",
         NotifyLevel::Error => "错误",
+    }
+}
+
+pub fn island_label(count: usize, hidden: bool, hovered: bool) -> String {
+    if hidden {
+        format!("{count} 项   ·   点击恢复桌面")
+    } else if hovered {
+        format!("{count} 项   ·   点击隐藏图标")
+    } else {
+        format!("桌面  {count} 项")
     }
 }

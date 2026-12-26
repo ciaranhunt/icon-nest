@@ -338,3 +338,30 @@ fn future_backup_is_not_treated_as_corrupt() {
     assert_eq!(fs::read_to_string(store.backup_path()).unwrap(), original);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn legacy_layout_defaults_island_off_and_round_trips_both_settings() {
+    let root = temp_dir("island");
+    let path = root.join("layout.json");
+    let store = LayoutStore::new(&path);
+    let original = sample_layout();
+    let mut legacy = serde_json::to_value(&original).unwrap();
+    legacy["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("dynamic_island_enabled");
+    fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let mut loaded = store.load().unwrap().layout;
+    assert!(!loaded.settings.dynamic_island_enabled);
+    for enabled in [true, false] {
+        loaded.settings.dynamic_island_enabled = enabled;
+        store.save(&loaded).unwrap();
+        let result = store.load().unwrap();
+        assert_eq!(result.source, LoadSource::Primary);
+        loaded = result.layout;
+        assert_eq!(loaded.settings.dynamic_island_enabled, enabled);
+        assert_eq!(loaded.fences, original.fences);
+        assert_eq!(loaded.assignments, original.assignments);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
