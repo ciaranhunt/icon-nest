@@ -26,9 +26,10 @@ use crate::bridge::{Toast, ToastKind};
 use crate::desktop_view::{
     BoxSelectionScope, DesktopInteraction, DragSession, FocusTarget, ResizeEdge,
 };
+use crate::glass::{Color, Glass};
 use crate::i18n::{TextKey, text};
 use crate::menus::{MenuAction, MenuItem, MenuKind};
-use crate::theme::{ThemeMetrics, ThemePalette, fence_visual_rect, readable_text_color};
+use crate::theme::{ThemeMetrics, ThemePalette, fence_visual_rect};
 
 use super::{
     AppShell, AppearanceDraft, ContextMenuState, DropTarget, RenameDraft, RenameTarget,
@@ -247,6 +248,7 @@ impl Render for OverlayView {
 impl OverlayView {
     fn build_children(&self, cx: &App) -> Vec<AnyElement> {
         let shell = self.shell.read(cx);
+        let contrast = icon_nest_platform::high_contrast_enabled();
         let mut children = Vec::new();
         let work_area = monitor_work_area(shell, &self.monitor_key);
         let metrics = monitor_metrics(shell, &self.monitor_key);
@@ -254,13 +256,17 @@ impl OverlayView {
         if !shell.desktop_content_hidden {
             for (item_id, rect) in shell.free_item_layouts(&self.monitor_key) {
                 if let Some(item) = shell.bridge.state.items.get(&item_id) {
-                    children.push(render_icon_cell(
+                    children.push(render_icon_cell_in_parent(
                         shell,
                         item,
                         rect.x,
                         rect.y,
-                        false,
-                        self.hover_control,
+                        ThemePalette::default().text_primary,
+                        if contrast {
+                            [0, 0, 0, 255]
+                        } else {
+                            [0, 0, 0, 155]
+                        },
                     ));
                 }
             }
@@ -275,7 +281,7 @@ impl OverlayView {
                 .collect();
             fences.sort_by_key(|fence| fence.z_order);
             for fence in fences {
-                children.push(self.render_fence(shell, fence, metrics));
+                children.push(self.render_fence(shell, fence, metrics, contrast));
             }
 
             self.append_preview_elements(&mut children, shell, metrics, work_area);
@@ -303,6 +309,7 @@ impl OverlayView {
                 menu.position,
                 work_area,
                 self.hover_control,
+                contrast,
             ));
         }
 
@@ -336,6 +343,7 @@ impl OverlayView {
                 draft,
                 panel_rect,
                 self.hover_control,
+                contrast,
             ));
         }
 
@@ -373,7 +381,13 @@ impl OverlayView {
         children
     }
 
-    fn render_fence(&self, shell: &AppShell, fence: &Fence, metrics: ThemeMetrics) -> AnyElement {
+    fn render_fence(
+        &self,
+        shell: &AppShell,
+        fence: &Fence,
+        metrics: ThemeMetrics,
+        contrast: bool,
+    ) -> AnyElement {
         let appearance = shell
             .bridge
             .appearance_preview(fence.id)
@@ -382,7 +396,6 @@ impl OverlayView {
         let visually_collapsed = fence_is_visually_collapsed(shell, fence);
         let rect = fence_visual_rect(origin, size, visually_collapsed, metrics);
         let palette = ThemePalette::default();
-        let text_color = readable_text_color(appearance, palette);
         let items = shell.bridge.state.items_in_fence(fence.id);
         let scroll = shell.scroll_for(fence);
         let focused = shell.controller.focus == FocusTarget::Fence(fence.id);
@@ -408,81 +421,85 @@ impl OverlayView {
             .locked_move_attempt
             .is_some_and(|(fence_id, _, _)| fence_id == fence.id);
 
+        let glass = Glass::fence(
+            appearance,
+            rect.height,
+            hovered || moving_or_resizing,
+            contrast,
+        );
+        let text_color = glass.ink;
         let border_color = if let Some((valid, _)) = drop_state {
             if valid {
                 rgba([34, 197, 94, 255])
             } else {
-                rgba(palette.drop_invalid)
+                rgba([239, 68, 68, 255])
             }
         } else if locked_attempt || fence.locked {
             rgba([245, 158, 11, 255])
         } else if focused || moving_or_resizing {
             rgba(palette.accent)
-        } else if hovered || dragged_from_here {
+        } else if dragged_from_here {
             rgba(palette.selection_border)
         } else {
-            rgba([255, 255, 255, 85])
+            rgba(glass.rim)
         };
 
+        // Keep the border out of layout. Changing focus must never move the
+        // title, cells or resize handles relative to the hit-test rectangles.
+        let strong = focused || drop_state.is_some() || moving_or_resizing || locked_attempt;
+        let mut rim = div()
+            .absolute()
+            .size_full()
+            .rounded(px(glass.radius))
+            .border_color(border_color);
+        rim = if strong {
+            rim.border_2()
+        } else {
+            rim.border_1()
+        };
         let mut container = div()
             .absolute()
             .left(px(rect.x))
             .top(px(rect.y))
             .w(px(rect.width))
             .h(px(rect.height))
-            .rounded(px(appearance.corner_radius))
+            .rounded(px(glass.radius))
             .overflow_hidden()
-            .shadow_lg()
-            .bg(Rgba {
-                r: f32::from(appearance.background_rgb[0]) / 255.0,
-                g: f32::from(appearance.background_rgb[1]) / 255.0,
-                b: f32::from(appearance.background_rgb[2]) / 255.0,
-                a: appearance.opacity.clamp(0.10, 0.90),
-            })
-            .border_color(border_color);
-        container = if focused || drop_state.is_some() || moving_or_resizing || locked_attempt {
-            container.border_2()
-        } else {
-            container.border_1()
-        };
-        if dragged_from_here {
-            container = container.opacity(0.78);
+            .bg(gradient(148.0, glass.face))
+            .child(rim);
+        if !contrast {
+            // Concentric strokes follow the user radius, including square corners.
+            container = container.shadow_lg();
+            for (offset, color) in [(1.0, [255, 255, 255, 57]), (2.0, [8, 23, 52, 37])] {
+                container = container.child(
+                    div()
+                        .absolute()
+                        .left(px(offset))
+                        .top(px(offset))
+                        .w(px(rect.width - 2.0 * offset))
+                        .h(px(rect.height - 2.0 * offset))
+                        .rounded(px((glass.radius - offset).max(0.0)))
+                        .border_1()
+                        .border_color(rgba(color)),
+                );
+            }
+            // Opposing glints stop at the tangent points of the corners.
+            let inset = glass.radius.max(3.0);
+            for (y, angle) in [(1.0, 90.0), (rect.height - 2.0, 270.0)] {
+                container = container.child(
+                    div()
+                        .absolute()
+                        .left(px(inset))
+                        .top(px(y))
+                        .w(px((rect.width - 2.0 * inset).max(0.0)))
+                        .h(px(1.0))
+                        .bg(gradient(angle, [glass.reflection, [255, 255, 255, 0]])),
+                );
+            }
         }
 
-        // A light translucent sheen and a bright top edge approximate the
-        // frosted-glass look without blurring the whole desktop overlay.
-        container = container
-            .child(
-                div()
-                    .absolute()
-                    .left(px(0.0))
-                    .top(px(0.0))
-                    .w(px(rect.width))
-                    .h(px(rect.height))
-                    .rounded(px(appearance.corner_radius))
-                    .bg(Rgba {
-                        r: 1.0,
-                        g: 1.0,
-                        b: 1.0,
-                        a: 0.055,
-                    }),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(1.0))
-                    .top(px(1.0))
-                    .w(px((rect.width - 2.0).max(0.0)))
-                    .h(px(1.0))
-                    .bg(rgba([255, 255, 255, 95])),
-            );
-
-        let title_bg = Rgba {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 0.075,
-        };
+        let mut title_backing = glass.backing;
+        title_backing[3] = title_backing[3].max(if visually_collapsed { 58 } else { 32 });
         let mut title_bar = div()
             .absolute()
             .left(px(0.0))
@@ -495,7 +512,16 @@ impl OverlayView {
             .justify_center()
             .pl(px(40.0))
             .pr(px(40.0))
-            .bg(title_bg);
+            .child(
+                div()
+                    .absolute()
+                    .left(px(3.0))
+                    .top(px(3.0))
+                    .w(px(rect.width - 6.0))
+                    .h(px(TITLE_BAR_HEIGHT - 6.0))
+                    .rounded(px((glass.radius - 3.0).clamp(0.0, 15.0)))
+                    .bg(rgba(title_backing)),
+            );
 
         let editing_this_fence = shell.rename_draft.as_ref().is_some_and(|draft| {
             draft.target == RenameTarget::Fence(fence.id)
@@ -503,7 +529,7 @@ impl OverlayView {
         });
         if editing_this_fence && let Some(draft) = shell.rename_draft.as_ref() {
             let editor_width = (rect.width - 96.0).clamp(90.0, 280.0);
-            title_bar = title_bar.child(render_rename_editor(draft, editor_width, text_color));
+            title_bar = title_bar.child(render_rename_editor(draft, editor_width));
         } else {
             let mut title_content = div()
                 .flex()
@@ -536,7 +562,7 @@ impl OverlayView {
                     div()
                         .flex_shrink_0()
                         .text_size(px(11.0))
-                        .text_color(rgba([245, 158, 11, 255]))
+                        .text_color(rgba(text_color))
                         .child("已锁定"),
                 );
             }
@@ -544,22 +570,30 @@ impl OverlayView {
         }
 
         let collapse_hovered = self.hover_control == Some(HoverControl::CollapseButton(fence.id));
-        let mut collapse_button = div()
+        let collapse_button = div()
             .absolute()
             .right(px(8.0))
             .top(px(6.0))
             .w(px(24.0))
             .h(px(24.0))
-            .rounded(px(5.0))
+            .rounded(px(12.0))
             .flex()
             .items_center()
             .justify_center()
+            .border_1()
+            .border_color(rgba(glass.rim))
+            .bg(rgba(if collapse_hovered {
+                glass.ink
+            } else {
+                glass.backing
+            }))
             .text_size(px(13.0))
-            .text_color(rgba(text_color))
+            .text_color(rgba(if collapse_hovered {
+                [glass.backing[0], glass.backing[1], glass.backing[2], 255]
+            } else {
+                text_color
+            }))
             .child(if visually_collapsed { "▸" } else { "▾" });
-        if collapse_hovered {
-            collapse_button = collapse_button.bg(rgba(palette.surface_hover));
-        }
         title_bar = title_bar.child(collapse_button);
         container = container.child(title_bar);
 
@@ -585,8 +619,14 @@ impl OverlayView {
                         .items_center()
                         .justify_center()
                         .text_size(px(13.0))
-                        .text_color(rgba([text_color[0], text_color[1], text_color[2], 150]))
-                        .child(text(TextKey::EmptyFenceHint)),
+                        .child(
+                            div()
+                                .rounded(px(5.0))
+                                .px(px(5.0))
+                                .bg(rgba(glass.backing))
+                                .text_color(rgba(text_color))
+                                .child(text(TextKey::EmptyFenceHint)),
+                        ),
                 );
             } else {
                 for (index, item) in items.iter().enumerate() {
@@ -601,8 +641,7 @@ impl OverlayView {
                         local.x,
                         y,
                         text_color,
-                        Some(fence.id),
-                        self.hover_control,
+                        glass.backing,
                     ));
                 }
             }
@@ -2886,37 +2925,20 @@ fn icon_image_for_item<'a>(
     shell.icon_cache.get(&key)
 }
 
-fn render_icon_cell(
-    shell: &AppShell,
-    item: &DesktopItem,
-    x: f32,
-    y: f32,
-    _inside_fence: bool,
-    _hover_control: Option<HoverControl>,
-) -> AnyElement {
-    render_icon_cell_in_parent(
-        shell,
-        item,
-        x,
-        y,
-        ThemePalette::default().text_primary,
-        None,
-        None,
-    )
-}
-
 fn render_icon_cell_in_parent(
     shell: &AppShell,
     item: &DesktopItem,
     x: f32,
     y: f32,
     text_color: [u8; 4],
-    _fence_id: Option<FenceId>,
-    _hover_control: Option<HoverControl>,
+    mut backing: Color,
 ) -> AnyElement {
     let palette = ThemePalette::default();
     let selected = shell.controller.selection.contains(&item.id);
     let hovered = shell.hovered_item.as_deref() == Some(item.id.as_str());
+    if selected || hovered {
+        backing[3] = backing[3].max(155);
+    }
     let dragging = matches!(
         &shell.controller.interaction,
         DesktopInteraction::Dragging(drag)
@@ -2987,11 +3009,7 @@ fn render_icon_cell_in_parent(
             .absolute()
             .left(px(2.0))
             .top(px(54.0))
-            .child(render_rename_editor(
-                draft,
-                ICON_CELL_WIDTH - 4.0,
-                text_color,
-            ));
+            .child(render_rename_editor(draft, ICON_CELL_WIDTH - 4.0));
         return cell.child(icon_box).child(editor).into_any_element();
     }
     let label = item.effective_display_name();
@@ -3012,7 +3030,10 @@ fn render_icon_cell_in_parent(
         }
         label_box = label_box.child(
             div()
-                .w(px(ICON_CELL_WIDTH - 6.0))
+                .max_w(px(ICON_CELL_WIDTH))
+                .px(px(3.0))
+                .rounded(px(4.0))
+                .bg(rgba(backing))
                 .text_size(px(11.0))
                 .line_height(px(14.0))
                 .text_center()
@@ -3024,7 +3045,8 @@ fn render_icon_cell_in_parent(
     cell.child(icon_box).child(label_box).into_any_element()
 }
 
-fn render_rename_editor(draft: &RenameDraft, width: f32, text_color: [u8; 4]) -> AnyElement {
+fn render_rename_editor(draft: &RenameDraft, width: f32) -> AnyElement {
+    let text_color = ThemePalette::default().text_primary;
     let palette = ThemePalette::default();
     let selected = draft.selected_range();
     let byte_start = utf16_to_byte_index(&draft.text, selected.start);
@@ -3309,31 +3331,45 @@ fn menu_row_at(menu: LogicalRect, row_count: usize, point: LogicalPoint) -> Opti
     (index < row_count).then_some(index)
 }
 
-fn render_context_menu(
-    items: &[MenuItem],
-    position: LogicalPoint,
-    work_area: LogicalRect,
-    hover_control: Option<HoverControl>,
-) -> AnyElement {
-    let rows = menu_rows(items);
-    let rect = menu_rect(position, rows.len(), work_area);
-    let palette = ThemePalette::default();
-    let mut menu = div()
+fn gradient(angle: f32, colors: [Color; 2]) -> gpui::Background {
+    gpui::linear_gradient(
+        angle,
+        gpui::linear_color_stop(rgba(colors[0]), 0.0),
+        gpui::linear_color_stop(rgba(colors[1]), 1.0),
+    )
+}
+
+fn floating_panel(rect: LogicalRect, contrast: bool) -> gpui::Div {
+    let panel = div()
         .absolute()
         .left(px(rect.x))
         .top(px(rect.y))
         .w(px(rect.width))
         .h(px(rect.height))
-        .rounded(px(8.0))
-        .bg(Rgba {
-            r: 0.06,
-            g: 0.09,
-            b: 0.15,
-            a: 0.98,
-        })
+        .rounded(px(15.0))
         .border_1()
-        .border_color(rgba([71, 85, 105, 230]))
         .overflow_hidden();
+    if contrast {
+        panel.bg(rgba([0, 0, 0, 255])).border_color(rgba([255; 4]))
+    } else {
+        panel
+            .bg(gradient(155.0, [[46, 59, 78, 238], [11, 17, 30, 231]]))
+            .border_color(rgba([230, 245, 255, 125]))
+            .shadow_lg()
+    }
+}
+
+fn render_context_menu(
+    items: &[MenuItem],
+    position: LogicalPoint,
+    work_area: LogicalRect,
+    hover_control: Option<HoverControl>,
+    contrast: bool,
+) -> AnyElement {
+    let rows = menu_rows(items);
+    let rect = menu_rect(position, rows.len(), work_area);
+    let palette = ThemePalette::default();
+    let mut menu = floating_panel(rect, contrast);
 
     for (index, row) in rows.iter().enumerate() {
         let hovered = hover_control == Some(HoverControl::MenuRow(index));
@@ -3452,25 +3488,11 @@ fn render_appearance_panel(
     draft: &AppearanceDraft,
     panel: LogicalRect,
     hover_control: Option<HoverControl>,
+    contrast: bool,
 ) -> AnyElement {
     let palette = ThemePalette::default();
     let appearance = &draft.appearance;
-    let mut root = div()
-        .absolute()
-        .left(px(panel.x))
-        .top(px(panel.y))
-        .w(px(panel.width))
-        .h(px(panel.height))
-        .rounded(px(10.0))
-        .bg(Rgba {
-            r: 0.05,
-            g: 0.075,
-            b: 0.12,
-            a: 0.98,
-        })
-        .border_1()
-        .border_color(rgba([71, 85, 105, 230]))
-        .overflow_hidden();
+    let mut root = floating_panel(panel, contrast);
 
     root = root.child(
         div()

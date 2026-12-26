@@ -219,3 +219,25 @@ unsafe extern "system" fn session_subclass_proc(
 fn subclass_map() -> std::sync::MutexGuard<'static, Option<SessionHosts>> {
     SUBCLASS_DATA.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+/// Read once per overlay render so changes apply without restarting Explorer.
+pub fn high_contrast_enabled() -> bool {
+    use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+    use windows::Win32::UI::WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW};
+
+    let mut settings = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: SPI_GETHIGHCONTRAST writes one initialized, correctly sized
+    // HIGHCONTRASTW synchronously. We only inspect the returned flags.
+    let result = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            settings.cbSize,
+            Some((&raw mut settings).cast()),
+            Default::default(),
+        )
+    };
+    result.is_ok() && settings.dwFlags.contains(HCF_HIGHCONTRASTON)
+}

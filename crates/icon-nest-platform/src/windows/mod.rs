@@ -189,7 +189,9 @@ pub fn running_elevated() -> bool {
     unsafe { ::windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() }
 }
 
-pub use desktop_window::{activate_overlay, install_session_subclass, set_overlay_visible};
+pub use desktop_window::{
+    activate_overlay, high_contrast_enabled, install_session_subclass, set_overlay_visible,
+};
 pub use single_instance::{
     IpcMessage, IpcServer, acquire_single_instance, broadcast_restore, broadcast_show,
 };

@@ -7,6 +7,7 @@ pub mod app;
 pub mod bridge;
 pub mod desktop_view;
 pub mod fence_view;
+pub mod glass;
 #[cfg(target_os = "windows")]
 pub mod gpui_shell;
 pub mod i18n;
