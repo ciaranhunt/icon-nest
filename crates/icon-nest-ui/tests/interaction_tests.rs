@@ -224,17 +224,20 @@ fn fence_context_menu_disables_delete_when_locked_and_icon_menu_gates_capabiliti
             .flat_map(|item| &item.children)
             .any(|item| matches!(item.action, Some(MenuAction::EditFenceIcon(_))))
     );
-    assert!(
-        items
-            .iter()
-            .any(|item| item.children.iter().any(|child| matches!(
-                child.action,
-                Some(MenuAction::SetFenceIconAlignment(
-                    _,
-                    FenceIconAlignment::Fill
-                ))
-            )))
-    );
+    assert_eq!(items[0].children.len(), 2);
+    for (child, alignment) in items[0]
+        .children
+        .iter()
+        .zip([FenceIconAlignment::Left, FenceIconAlignment::Fill])
+    {
+        assert_eq!(
+            child.action,
+            Some(MenuAction::SetFenceIconAlignment(
+                locked_fence.id,
+                alignment
+            ))
+        );
+    }
 
     let icon_items = build_menu(
         MenuKind::Icon,

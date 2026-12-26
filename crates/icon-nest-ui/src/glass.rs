@@ -145,7 +145,14 @@ impl Glass {
         let light = (-0.55 * nx - 0.83 * ny).max(0.0);
         let glint = edge * edge * (0.2 + 0.8 * light);
         let sweep = (1.0 - (u * 0.58 + v - 0.32).abs() * 2.8).max(0.0);
-        let shade = (0.55 * (1.0 - v) + 0.22 * sweep * sweep + glint).clamp(0.0, 1.0);
+        // Composite a single continuous title strip inside the rounded sprite.
+        // Only the underlying wallpaper may vary horizontally across controls.
+        let header = y < icon_nest_domain::TITLE_BAR_HEIGHT;
+        let shade = if header {
+            0.5
+        } else {
+            (0.55 * (1.0 - v) + 0.22 * sweep * sweep + glint).clamp(0.0, 1.0)
+        };
         let tint = base[3] as f32 / 255.0;
         let wallpaper = if tint < 1.0 {
             sample(x - nx * bend, y - ny * bend)
@@ -160,11 +167,18 @@ impl Glass {
             0.0
         };
         let rgb = wallpaper.unwrap_or_default();
-        let alpha = tint + weight;
+        let backing = if header {
+            f32::from(self.backing[3]) / 255.0
+        } else {
+            0.0
+        };
+        let alpha = (tint + weight) * (1.0 - backing) + backing;
         let mut out = [0, 0, 0, (alpha * 255.0).round() as u8];
         for c in 0..3 {
             let color = dark[c] as f32 + (base[c] - dark[c]) as f32 * shade;
-            out[c] = ((color * tint + rgb[c] as f32 * weight) / alpha.max(0.001)).round() as u8;
+            let channel = (color * tint + rgb[c] as f32 * weight) * (1.0 - backing)
+                + self.backing[c] as f32 * backing;
+            out[c] = (channel / alpha.max(0.001)).round() as u8;
         }
         out
     }
@@ -245,6 +259,23 @@ mod lens_tests {
     use icon_nest_domain::{MonitorSnapshot, PixelRect};
 
     #[test]
+    fn header_has_one_tint_and_alpha_across_controls() {
+        for height in [36.0, 200.0] {
+            for active in [false, true] {
+                let glass = Glass::fence(&FenceAppearance::default(), height, active, false);
+                for sample in [None, Some([255; 3]), Some([0; 3])] {
+                    for y in [6.0, 18.0, 29.0] {
+                        let pixel = |x| glass.pixel(320.0, height, x, y, |_, _| sample);
+                        for x in [12.0, 60.0, 272.0, 298.0] {
+                            assert_eq!(pixel(x), pixel(160.0));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn center_stays_registered_and_bevel_refracts_inward() {
         let glass = Glass::fence(&FenceAppearance::default(), 200.0, false, false);
         for (x, y) in [
@@ -268,7 +299,9 @@ mod lens_tests {
                 Some([255; 3])
             });
             let fallback = glass.pixel(320.0, 200.0, x, y, |_, _| None);
-            assert_eq!(fallback[3], glass.face[0][3]);
+            if y >= icon_nest_domain::TITLE_BAR_HEIGHT {
+                assert_eq!(fallback[3], glass.face[0][3]);
+            }
             assert!(pixel[3] > fallback[3] && pixel[3] < 255);
         }
     }

@@ -167,7 +167,10 @@ enum ReleaseKind {
     Idle,
 }
 
+type TitleIcons = std::collections::HashMap<FenceId, LogicalRect>;
+
 pub(super) struct OverlayView {
+    title_icons: std::rc::Rc<std::cell::RefCell<TitleIcons>>,
     materials: super::material::Materials,
     pub(super) shell: Entity<AppShell>,
     pub(super) monitor_key: String,
@@ -203,6 +206,7 @@ impl OverlayView {
             focus_handle,
             _shell_subscription: shell_subscription,
             _window_subscriptions: vec![blur_subscription],
+            title_icons: Default::default(),
             hover_control: None,
             press_ctrl: false,
             previous_press: None,
@@ -269,6 +273,7 @@ impl OverlayView {
     fn build_children(&self, cx: &App) -> Vec<AnyElement> {
         let shell = self.shell.read(cx);
         let contrast = icon_nest_platform::high_contrast_enabled();
+        self.title_icons.borrow_mut().clear();
         self.materials.retain(shell);
         let mut children = Vec::new();
         let work_area = monitor_work_area(shell, &self.monitor_key);
@@ -497,8 +502,29 @@ impl OverlayView {
             );
         }
 
-        let mut title_backing = glass.backing;
-        title_backing[3] = title_backing[3].max(if visually_collapsed { 58 } else { 32 });
+        let button = |control: HoverControl| {
+            let active = self.hover_control == Some(control)
+                || matches!(control,
+                HoverControl::Settings(id, kind) if shell.context_menu.as_ref().is_some_and(|m| m.fence_id == Some(id) && m.kind == kind));
+            let button = div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .min_w(px(24.0))
+                .h(px(24.0))
+                .rounded(px(8.0));
+            if active {
+                button.bg(rgba(glass.ink)).text_color(rgba([
+                    glass.backing[0],
+                    glass.backing[1],
+                    glass.backing[2],
+                    255,
+                ]))
+            } else {
+                button.text_color(rgba(text_color))
+            }
+        };
         let mut title_bar = div()
             .absolute()
             .left(px(0.0))
@@ -510,17 +536,7 @@ impl OverlayView {
             .items_center()
             .justify_center()
             .pl(px(64.0))
-            .pr(px(64.0))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(10.0))
-                    .top(px(3.0))
-                    .w(px(rect.width - 20.0))
-                    .h(px(TITLE_BAR_HEIGHT - 6.0))
-                    .rounded(px((glass.radius - 3.0).clamp(0.0, 15.0)))
-                    .bg(rgba(title_backing)),
-            );
+            .pr(px(64.0));
 
         let editing_this_fence = shell.rename_draft.as_ref().is_some_and(|draft| {
             draft.target == RenameTarget::Fence(fence.id)
@@ -538,15 +554,39 @@ impl OverlayView {
                 .gap(px(6.0))
                 .min_w(px(0.0))
                 .max_w(px((rect.width - 128.0).max(0.0)));
-            if let Some(icon) = fence.custom_icon.as_ref() {
-                title_content = title_content.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(15.0))
-                        .text_color(rgba(text_color))
-                        .child(icon.clone()),
-                );
-            }
+            // Measure the rendered control: both custom glyphs and translated
+            // titles can change the centered group's width and position.
+            let icons = self.title_icons.clone();
+            let id = fence.id;
+            let measure = canvas(
+                |_, _, _| (),
+                move |bounds, _, _, _| {
+                    let p = logical_point(bounds.origin);
+                    icons.borrow_mut().insert(
+                        id,
+                        LogicalRect::new(
+                            p.x,
+                            p.y,
+                            bounds.size.width.into(),
+                            bounds.size.height.into(),
+                        ),
+                    );
+                },
+            )
+            .absolute()
+            .size_full();
+            title_content = title_content.child(
+                button(HoverControl::Settings(id, MenuKind::FenceIcons))
+                    .relative()
+                    .max_w(px(((rect.width - 128.0) * 0.4).max(24.0)))
+                    .text_size(px(15.0))
+                    .child(
+                        div()
+                            .truncate()
+                            .child(fence.custom_icon.clone().unwrap_or_else(|| "▦".to_owned())),
+                    )
+                    .child(measure),
+            );
             title_content = title_content.child(
                 div()
                     .min_w(px(0.0))
@@ -562,69 +602,37 @@ impl OverlayView {
                         .flex_shrink_0()
                         .text_size(px(11.0))
                         .text_color(rgba(text_color))
-                        .child("已锁定"),
+                        .child(if rect.width < 260.0 {
+                            "🔒"
+                        } else {
+                            "已锁定"
+                        }),
                 );
             }
             title_bar = title_bar.child(title_content);
         }
 
-        for (kind, label) in [
-            (MenuKind::FenceIcons, "▦ 图标"),
-            (MenuKind::FenceTitle, "⚙"),
-        ] {
-            let button = settings_rect(rect, kind);
-            let active = self.hover_control == Some(HoverControl::Settings(fence.id, kind));
-            title_bar = title_bar.child(
-                div()
+        let gear = gear_rect(rect);
+        let collapse = collapse_button_rect(rect);
+        title_bar = title_bar
+            .child(
+                button(HoverControl::Settings(fence.id, MenuKind::FenceTitle))
                     .absolute()
-                    .left(px(button.x - rect.x))
-                    .top(px(button.y - rect.y))
-                    .w(px(button.width))
-                    .h(px(button.height))
-                    .rounded(px(10.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(rgba(if active { glass.ink } else { glass.backing }))
-                    .text_color(rgba(if active {
-                        [glass.backing[0], glass.backing[1], glass.backing[2], 255]
-                    } else {
-                        text_color
-                    }))
-                    .text_size(px(if kind == MenuKind::FenceTitle {
-                        17.0
-                    } else {
-                        12.0
-                    }))
-                    .child(label),
+                    .left(px(gear.x - rect.x))
+                    .top(px(gear.y - rect.y))
+                    .w(px(gear.width))
+                    .text_size(px(17.0))
+                    .child("⚙"),
+            )
+            .child(
+                button(HoverControl::CollapseButton(fence.id))
+                    .absolute()
+                    .left(px(collapse.x - rect.x))
+                    .top(px(collapse.y - rect.y))
+                    .w(px(collapse.width))
+                    .text_size(px(13.0))
+                    .child(if visually_collapsed { "▸" } else { "▾" }),
             );
-        }
-        let collapse_hovered = self.hover_control == Some(HoverControl::CollapseButton(fence.id));
-        let collapse_button = div()
-            .absolute()
-            .right(px(10.0))
-            .top(px(6.0))
-            .w(px(24.0))
-            .h(px(24.0))
-            .rounded(px(12.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .border_1()
-            .border_color(rgba(glass.rim))
-            .bg(rgba(if collapse_hovered {
-                glass.ink
-            } else {
-                glass.backing
-            }))
-            .text_size(px(13.0))
-            .text_color(rgba(if collapse_hovered {
-                [glass.backing[0], glass.backing[1], glass.backing[2], 255]
-            } else {
-                text_color
-            }))
-            .child(if visually_collapsed { "▸" } else { "▾" });
-        title_bar = title_bar.child(collapse_button);
         container = container.child(title_bar);
 
         if !visually_collapsed {
@@ -1010,7 +1018,7 @@ impl OverlayView {
             return HoverResult::empty();
         }
 
-        match hit_test_canvas(shell, &self.monitor_key, point) {
+        match hit_test_canvas(shell, &self.monitor_key, point, &self.title_icons.borrow()) {
             CanvasHit::Icon { item_id, fence_id } => HoverResult {
                 control: None,
                 hovered_fence: fence_id,
@@ -1295,7 +1303,12 @@ impl OverlayView {
         if event.button == MouseButton::Right {
             // GPUI releases Win32 capture on button-up. Do not enter the
             // native popup loop before then or consume a control's release.
-            self.right_press = Some(hit_test_canvas(self.shell.read(cx), &monitor_key, point));
+            self.right_press = Some(hit_test_canvas(
+                self.shell.read(cx),
+                &monitor_key,
+                point,
+                &self.title_icons.borrow(),
+            ));
             self.hover_control = None;
             cx.notify();
             return;
@@ -1304,7 +1317,12 @@ impl OverlayView {
             return;
         }
 
-        let hit = hit_test_canvas(self.shell.read(cx), &monitor_key, point);
+        let hit = hit_test_canvas(
+            self.shell.read(cx),
+            &monitor_key,
+            point,
+            &self.title_icons.borrow(),
+        );
         let double = pair_press(previous, &hit, event.click_count);
         if !double {
             self.previous_press = Some(hit.clone());
@@ -1335,7 +1353,7 @@ impl OverlayView {
             cx.stop_propagation();
             let point = logical_point(event.position);
             let shell = self.shell.read(cx);
-            if hit_test_canvas(shell, &self.monitor_key, point) != hit
+            if hit_test_canvas(shell, &self.monitor_key, point, &self.title_icons.borrow()) != hit
                 || self.overlay_click_at(shell, point, event.button).is_some()
             {
                 return;
@@ -1570,7 +1588,7 @@ impl OverlayView {
         let press_ctrl = self.press_ctrl;
         if let Some(hit) = &self.previous_press {
             let shell = self.shell.read(cx);
-            if hit_test_canvas(shell, &monitor_key, point) != *hit
+            if hit_test_canvas(shell, &monitor_key, point, &self.title_icons.borrow()) != *hit
                 || matches!(&shell.controller.interaction, DesktopInteraction::Dragging(drag) if drag.started)
                 || matches!(
                     &shell.controller.interaction,
@@ -2165,7 +2183,12 @@ fn fence_is_visually_collapsed(shell: &AppShell, fence: &Fence) -> bool {
     fence.collapsed && shell.hovered_fence != Some(fence.id)
 }
 
-fn hit_test_canvas(shell: &AppShell, monitor_key: &str, point: LogicalPoint) -> CanvasHit {
+fn hit_test_canvas(
+    shell: &AppShell,
+    monitor_key: &str,
+    point: LogicalPoint,
+    icons: &TitleIcons,
+) -> CanvasHit {
     if shell.desktop_content_hidden {
         return CanvasHit::DesktopBlank;
     }
@@ -2186,13 +2209,20 @@ fn hit_test_canvas(shell: &AppShell, monitor_key: &str, point: LogicalPoint) -> 
         if !rect.contains_point(point) {
             continue;
         }
-        for kind in [MenuKind::FenceTitle, MenuKind::FenceIcons] {
-            if settings_rect(rect, kind).contains_point(point) {
-                return CanvasHit::Settings {
-                    fence_id: fence.id,
-                    kind,
-                };
-            }
+        if icons
+            .get(&fence.id)
+            .is_some_and(|icon| icon.contains_point(point))
+        {
+            return CanvasHit::Settings {
+                fence_id: fence.id,
+                kind: MenuKind::FenceIcons,
+            };
+        }
+        if gear_rect(rect).contains_point(point) {
+            return CanvasHit::Settings {
+                fence_id: fence.id,
+                kind: MenuKind::FenceTitle,
+            };
         }
         if collapse_button_rect(rect).contains_point(point) {
             return CanvasHit::FenceCollapse { fence_id: fence.id };
@@ -2984,12 +3014,8 @@ fn collapse_button_rect(fence_rect: LogicalRect) -> LogicalRect {
     LogicalRect::new(fence_rect.right() - 34.0, fence_rect.y + 6.0, 24.0, 24.0)
 }
 
-fn settings_rect(rect: LogicalRect, kind: MenuKind) -> LogicalRect {
-    if kind == MenuKind::FenceIcons {
-        LogicalRect::new(rect.x + 10.0, rect.y + 6.0, 50.0, 24.0)
-    } else {
-        LogicalRect::new(rect.right() - 60.0, rect.y + 6.0, 24.0, 24.0)
-    }
+fn gear_rect(rect: LogicalRect) -> LogicalRect {
+    LogicalRect::new(rect.right() - 60.0, rect.y + 6.0, 24.0, 24.0)
 }
 
 fn icon_image_for_item<'a>(
@@ -4037,7 +4063,9 @@ mod tests {
             LayoutStore::new("unused.json"),
             Default::default(),
         );
-        let hit = |x, y| hit_test_canvas(&shell, "primary", LogicalPoint::new(x, y));
+        let icons = TitleIcons::from([(fence.id, LogicalRect::new(350.0, 166.0, 24.0, 24.0))]);
+        let hit = |x, y| hit_test_canvas(&shell, "primary", LogicalPoint::new(x, y), &icons);
+        assert!(matches!(hit(260.0, 178.0), CanvasHit::FenceTitle { .. }));
         assert!(shell.controller.selection.is_empty());
         for (x, y, item_id, fence_id) in [
             (48.0, 40.0, "free", None),
@@ -4055,7 +4083,7 @@ mod tests {
         }
         assert!(matches!(hit(480.0, 320.0), CanvasHit::FenceContent { .. }));
         assert!(matches!(
-            hit(260.0, 178.0),
+            hit(360.0, 178.0),
             CanvasHit::Settings {
                 kind: MenuKind::FenceIcons,
                 ..
@@ -4129,8 +4157,7 @@ mod tests {
             assert_eq!(resize_edge_at(rect, false, point, metrics), Some(edge));
             assert_eq!(resize_edge_at(rect, true, point, metrics), None);
         }
-        assert!(settings_rect(rect, MenuKind::FenceIcons).right() < 120.0);
-        assert!(settings_rect(rect, MenuKind::FenceTitle).x > 120.0);
-        assert!(settings_rect(rect, MenuKind::FenceTitle).right() < collapse_button_rect(rect).x);
+        assert!(gear_rect(rect).x > 120.0);
+        assert!(gear_rect(rect).right() < collapse_button_rect(rect).x);
     }
 }

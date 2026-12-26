@@ -62,9 +62,9 @@ header{display:flex;justify-content:space-between;align-items:center;height:64px
 strong{font-size:20px}small{color:#b7c4dd}main{display:flex}section{position:relative;width:480px;height:612px;padding:36px}
 canvas{position:absolute;inset:0;width:100%;height:100%}
 article{position:relative;width:408px;height:148px;margin-bottom:20px;color:var(--ink);border-radius:var(--radius);overflow:hidden}
-h3{position:absolute;inset:3px 10px auto;margin:0;text-align:center;font:600 13px/30px 'Noto Sans CJK SC';background:var(--title);border-radius:14px}
-b{position:absolute;top:3px;padding:0 6px;line-height:24px;border-radius:10px;background:var(--label);font-size:12px}
-.left{left:0}.right{right:0}nav{display:flex;position:absolute;top:52px;left:12px;gap:10px}
+h3{position:absolute;inset:0 10px auto;margin:0;text-align:center;font:600 13px/36px 'Noto Sans CJK SC'}
+b{position:absolute;top:6px;padding:0 6px;line-height:24px;font-size:12px}
+.right{right:0}nav{display:flex;position:absolute;top:52px;left:12px;gap:10px}
 div{text-align:center;width:88px}i{display:block;margin:0 auto 3px;width:48px;background:#475569;border-radius:7px;color:white;font:22px/48px sans-serif}
 span{padding:1px 4px;background:var(--label);font:12px/16px 'Noto Sans CJK SC';border-radius:4px}
 article:last-child{height:36px}
@@ -98,14 +98,11 @@ c.getContext("2d").putImageData(new ImageData(bytes,c.width,c.height),0,0)}</scr
                 active,
                 contrast,
             );
-            let mut title = g.backing;
-            title[3] = title[3].max(32);
             println!(
-                r#"<article style="--radius:{}px;--ink:{};--label:{};--title:{}">"#,
+                r#"<article style="--radius:{}px;--ink:{};--label:{}">"#,
                 g.radius,
                 css(g.ink),
-                css(g.backing),
-                css(title)
+                css(g.backing)
             );
             canvas(204, height / 2, |x, y| {
                 g.pixel(408., height as f32, x * 2., y * 2., |sx, sy| {
@@ -117,7 +114,7 @@ c.getContext("2d").putImageData(new ImageData(bytes,c.width,c.height),0,0)}</scr
                 })
             });
             println!(
-                r#"<h3><b class="left">▦ 图标</b>{name}<b class="right">⚙　{}</b></h3>"#,
+                r#"<h3>▦ {name}<b class="right">⚙　{}</b></h3>"#,
                 if contrast { "▸" } else { "▾" }
             );
             if !contrast {

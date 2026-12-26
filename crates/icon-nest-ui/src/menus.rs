@@ -151,6 +151,32 @@ fn fence_icons_menu(context: &MenuContext<'_>) -> Vec<MenuItem> {
         return Vec::new();
     };
     let mut items = Vec::new();
+    let left_label = if fence.icon_alignment == FenceIconAlignment::Left {
+        format!("✓ {}", text(TextKey::AlignLeft))
+    } else {
+        text(TextKey::AlignLeft).to_owned()
+    };
+    let fill_label = if fence.icon_alignment == FenceIconAlignment::Fill {
+        format!("✓ {}", text(TextKey::AlignFill))
+    } else {
+        text(TextKey::AlignFill).to_owned()
+    };
+    items.push(MenuItem {
+        label: text(TextKey::IconAlignment).to_owned(),
+        action: None,
+        enabled: true,
+        disabled_reason: None,
+        children: vec![
+            MenuItem::action(
+                left_label,
+                MenuAction::SetFenceIconAlignment(fence.id, FenceIconAlignment::Left),
+            ),
+            MenuItem::action(
+                fill_label,
+                MenuAction::SetFenceIconAlignment(fence.id, FenceIconAlignment::Fill),
+            ),
+        ],
+    });
     let mut icon_children = Vec::new();
     for (glyph, label) in [
         ("📁", "文件夹"),
@@ -183,33 +209,6 @@ fn fence_icons_menu(context: &MenuContext<'_>) -> Vec<MenuItem> {
         enabled: true,
         disabled_reason: None,
         children: icon_children,
-    });
-
-    let left_label = if fence.icon_alignment == FenceIconAlignment::Left {
-        format!("✓ {}", text(TextKey::AlignLeft))
-    } else {
-        text(TextKey::AlignLeft).to_owned()
-    };
-    let fill_label = if fence.icon_alignment == FenceIconAlignment::Fill {
-        format!("✓ {}", text(TextKey::AlignFill))
-    } else {
-        text(TextKey::AlignFill).to_owned()
-    };
-    items.push(MenuItem {
-        label: text(TextKey::IconAlignment).to_owned(),
-        action: None,
-        enabled: true,
-        disabled_reason: None,
-        children: vec![
-            MenuItem::action(
-                left_label,
-                MenuAction::SetFenceIconAlignment(fence.id, FenceIconAlignment::Left),
-            ),
-            MenuItem::action(
-                fill_label,
-                MenuAction::SetFenceIconAlignment(fence.id, FenceIconAlignment::Fill),
-            ),
-        ],
     });
 
     items
