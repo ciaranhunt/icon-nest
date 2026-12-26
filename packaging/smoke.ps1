@@ -37,6 +37,15 @@ foreach ($pass in 1, 2) {
     if (!(Test-Path $shortcut)) { throw 'Missing Start menu shortcut' }
     Write-Host "Install pass $pass preserved layout and installed both binaries"
 }
+# Guard can briefly outlive the main mutex. Refuse to write while it is busy.
+$heldGuard = [IO.File]::Open("$install\icon-nest-guard.exe", 'Open', 'Read', 'Read')
+try {
+    $blocked = Start-Process $setup.Path -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+    if ($blocked.ExitCode -ne 7) { throw "Guard lock did not block PrepareToInstall ($($blocked.ExitCode))" }
+    Assert-Layout
+} finally { $heldGuard.Dispose() }
+Write-Host 'Guard-only file lock blocked installation before replacement'
+
 # Use the installed guard and a GPU-free main process with the real IPC server.
 $main = "$install\icon-nest.exe"
 Copy-Item "target\$env:CARGO_BUILD_TARGET\release\examples\upgrade_fixture.exe" $main -Force
@@ -45,12 +54,12 @@ $ready = "$env:RUNNER_TEMP\upgrade-ready"
 for ($i=0; $i -lt 100 -and !(Test-Path $ready); $i++) { Start-Sleep -Milliseconds 100 }
 $guard = Get-Process -Id ([int](Get-Content $ready))
 $decline = Start-Process $setup.Path -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
-if ($decline.ExitCode -eq 0 -or $running.HasExited -or $guard.HasExited) { throw 'Setup did not respect missing consent' }
+if ($decline.ExitCode -ne 7 -or $running.HasExited -or $guard.HasExited) { throw 'Setup did not respect missing consent' }
 Assert-Layout
 Write-Host 'Without consent both processes remained running and layout was unchanged'
 Invoke-Setup $setup.Path '/EXITICONNEST=1'
 if (!$running.WaitForExit(5000) -or $running.ExitCode -ne 0 -or !$guard.WaitForExit(5000)) { throw 'Graceful shutdown failed' }
-if ((Get-Content "$env:RUNNER_TEMP\upgrade-session.json" -Raw | ConvertFrom-Json).status -ne 'restored') { throw 'Session not restored' }
+if ((Get-Content "$env:USERPROFILE\upgrade-session.json" -Raw | ConvertFrom-Json).status -ne 'restored') { throw 'Session not restored' }
 Test-Binaries $install
 Write-Host 'Running upgrade passed with real IPC and watchdog, restored marker, both binaries and unchanged layout'
 $uninstaller = Get-ChildItem "$install\unins*.exe" -File | Select-Object -First 1

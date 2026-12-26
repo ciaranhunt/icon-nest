@@ -11,7 +11,8 @@ fn main() {
     };
     let server = IpcServer::start().unwrap();
     let dir = std::path::PathBuf::from(std::env::var_os("RUNNER_TEMP").unwrap());
-    let marker = dir.join("upgrade-session.json");
+    let marker = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
+        .join("upgrade-session.json");
     let store = TakeoverSessionStore::new(&marker);
     let pid = std::process::id();
     let mut session = TakeoverSession::new(pid, true, now_unix_ms());

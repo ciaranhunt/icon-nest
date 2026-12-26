@@ -177,6 +177,7 @@ pub(super) struct OverlayView {
     hover_control: Option<HoverControl>,
     press_ctrl: bool,
     previous_press: Option<CanvasHit>,
+    right_press: Option<CanvasHit>,
 }
 
 impl OverlayView {
@@ -205,6 +206,7 @@ impl OverlayView {
             hover_control: None,
             press_ctrl: false,
             previous_press: None,
+            right_press: None,
             materials: Default::default(),
         }
     }
@@ -226,6 +228,7 @@ impl Render for OverlayView {
             .relative()
             .overflow_hidden()
             .track_focus(&self.focus_handle)
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up_out))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -1245,6 +1248,7 @@ impl OverlayView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.right_press = None;
         let previous = self.previous_press.take();
         cx.stop_propagation();
         if cx.has_active_drag() {
@@ -1289,9 +1293,9 @@ impl OverlayView {
         }
 
         if event.button == MouseButton::Right {
-            self.shell.update(cx, |shell, cx| {
-                open_context_menu_at(shell, &monitor_key, point, cx);
-            });
+            // GPUI releases Win32 capture on button-up. Do not enter the
+            // native popup loop before then or consume a control's release.
+            self.right_press = Some(hit_test_canvas(self.shell.read(cx), &monitor_key, point));
             self.hover_control = None;
             cx.notify();
             return;
@@ -1322,9 +1326,34 @@ impl OverlayView {
         cx.notify();
     }
 
-    fn on_mouse_up(&mut self, event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.button == MouseButton::Left {
             self.finish_pointer(event.position, cx);
+        } else if event.button == MouseButton::Right
+            && let Some(hit) = self.right_press.take()
+        {
+            cx.stop_propagation();
+            let point = logical_point(event.position);
+            let shell = self.shell.read(cx);
+            if hit_test_canvas(shell, &self.monitor_key, point) != hit
+                || self.overlay_click_at(shell, point, event.button).is_some()
+            {
+                return;
+            }
+            let Ok(handle) = HasWindowHandle::window_handle(window) else {
+                return;
+            };
+            self.shell.update(cx, |shell, cx| {
+                open_context_menu_at(
+                    shell,
+                    &self.monitor_key,
+                    point,
+                    hit,
+                    handle.as_raw(),
+                    event.modifiers.shift,
+                    cx,
+                );
+            });
         }
     }
 
@@ -2429,11 +2458,16 @@ fn open_context_menu_at(
     shell: &mut AppShell,
     monitor_key: &str,
     point: LogicalPoint,
+    hit: CanvasHit,
+    raw: raw_window_handle::RawWindowHandle,
+    extended: bool,
     cx: &mut Context<AppShell>,
 ) {
+    use icon_nest_platform::ShellMenuResult;
     shell.pending_click_select = None;
     shell.locked_move_attempt = None;
-    let kind = match hit_test_canvas(shell, monitor_key, point) {
+    shell.context_menu = None;
+    let (ids, allow_remove) = match hit {
         CanvasHit::Icon { item_id, fence_id } => {
             if let Some(fence_id) = fence_id {
                 bring_fence_to_front(shell, fence_id);
@@ -2443,40 +2477,76 @@ fn open_context_menu_at(
                 shell.controller.selection.select_only(item_id.clone());
             }
             shell.keyboard_item = Some(item_id);
-            shell.sync_selection();
-            (MenuKind::Icon, fence_id)
-        }
-        CanvasHit::Settings { fence_id, .. }
-        | CanvasHit::FenceTitle { fence_id }
-        | CanvasHit::FenceCollapse { fence_id }
-        | CanvasHit::FenceResize { fence_id, .. } => {
-            bring_fence_to_front(shell, fence_id);
-            shell.controller.selection.clear();
-            shell.controller.focus = FocusTarget::Fence(fence_id);
-            shell.sync_selection();
-            (MenuKind::FenceTitle, Some(fence_id))
-        }
-        CanvasHit::FenceContent { fence_id } => {
-            bring_fence_to_front(shell, fence_id);
-            shell.controller.selection.clear();
-            shell.controller.focus = FocusTarget::Fence(fence_id);
-            shell.sync_selection();
-            (MenuKind::DesktopBlank, Some(fence_id))
+            let ids = shell.controller.selection.ids();
+            let remove = fence_id.is_some() && !shell.source_items_locked(&ids);
+            (ids, remove)
         }
         CanvasHit::DesktopBlank => {
             shell.controller.selection.clear();
             shell.controller.focus = FocusTarget::Desktop;
+            (Vec::new(), false)
+        }
+        CanvasHit::Settings { fence_id, .. }
+        | CanvasHit::FenceTitle { fence_id }
+        | CanvasHit::FenceCollapse { fence_id }
+        | CanvasHit::FenceResize { fence_id, .. }
+        | CanvasHit::FenceContent { fence_id } => {
+            bring_fence_to_front(shell, fence_id);
+            shell.controller.selection.clear();
+            shell.controller.focus = FocusTarget::Fence(fence_id);
             shell.sync_selection();
-            (MenuKind::DesktopBlank, None)
+            shell.context_menu = Some(ContextMenuState {
+                monitor_key: monitor_key.to_owned(),
+                position: point,
+                kind: if let CanvasHit::Settings { kind, .. } = hit {
+                    kind
+                } else {
+                    MenuKind::FenceTitle
+                },
+                fence_id: Some(fence_id),
+            });
+            cx.notify();
+            return;
         }
     };
-    shell.context_menu = Some(ContextMenuState {
-        monitor_key: monitor_key.to_owned(),
-        position: point,
-        kind: kind.0,
-        fence_id: kind.1,
-    });
+    shell.sync_selection();
     cx.notify();
+    let monitor_key = monitor_key.to_owned();
+    // Like OLE drag-out, popup tracking pumps window messages. Release the
+    // entity borrow and stay on the window thread for the whole COM call.
+    cx.spawn(async move |shell, cx| {
+        let result = icon_nest_platform::show_shell_menu(raw, &ids, allow_remove, extended);
+        let _ = shell.update(cx, |shell, cx| {
+            if shell.exit_requested {
+                return;
+            }
+            match result {
+                Ok(ShellMenuResult::DesktopSettings) => {
+                    shell.context_menu = Some(ContextMenuState {
+                        monitor_key,
+                        position: point,
+                        kind: MenuKind::DesktopBlank,
+                        fence_id: None,
+                    });
+                }
+                Ok(ShellMenuResult::Rename | ShellMenuResult::RemoveFromFence)
+                    if ids == shell.controller.selection.ids() =>
+                {
+                    let action = if matches!(result, Ok(ShellMenuResult::Rename)) {
+                        MenuAction::RenameSelected
+                    } else {
+                        MenuAction::RemoveSelectedFromFence
+                    };
+                    shell.run_menu_action(action, cx);
+                }
+                Ok(ShellMenuResult::Invoked) => shell.refresh_items(cx),
+                Err(error) => shell.bridge.report_platform_error(&error),
+                _ => {}
+            }
+            cx.notify();
+        });
+    })
+    .detach();
 }
 
 fn finish_create_or_select(

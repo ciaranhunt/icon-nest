@@ -209,6 +209,9 @@ unsafe extern "system" fn session_subclass_proc(
     _refdata: usize,
 ) -> LRESULT {
     if uid == SESSION_SUBCLASS_ID {
+        if let Some(result) = super::shell_menu::forward(hwnd, msg, wparam, lparam) {
+            return result;
+        }
         // One transparent, frameless client covers the entire work area.
         // The canvas owns edge drags and activates itself after receiving the press.
         match msg {

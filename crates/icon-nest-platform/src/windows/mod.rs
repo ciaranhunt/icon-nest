@@ -11,6 +11,7 @@ mod drag_out;
 mod monitors;
 mod shell_icons;
 mod shell_items;
+mod shell_menu;
 mod shell_ops;
 mod single_instance;
 mod startup;
@@ -193,6 +194,7 @@ pub use desktop_window::{
     WallpaperFit, activate_overlay, high_contrast_enabled, install_session_subclass,
     set_overlay_visible, static_wallpaper, wallpaper_revision,
 };
+pub use shell_menu::{ShellMenuResult, show_shell_menu};
 pub use single_instance::{
     IpcMessage, IpcServer, acquire_single_instance, broadcast_restore, broadcast_show,
 };
