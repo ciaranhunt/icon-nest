@@ -160,6 +160,7 @@ pub fn resize_fence_at(
     if locked {
         return Err(DomainError::FenceLocked(id));
     }
+    let previous_origin = origin;
     if let Some(requested_origin) = requested_origin {
         origin = requested_origin;
     }
@@ -179,6 +180,14 @@ pub fn resize_fence_at(
         EDGE_SNAP_THRESHOLD,
     );
     let clamped = clamp_size(snapped, work_area);
+    // Grid snapping changes the extent. Keep the far edge fixed when
+    // the user grabbed the top or left instead of translating the fence.
+    if origin.y != previous_origin.y && !collapsed {
+        origin.y += requested.height - clamped.height;
+    }
+    if origin.x != previous_origin.x {
+        origin.x += requested.width - clamped.width;
+    }
     origin = clamp_origin(origin, clamped, work_area);
 
     let fence = fence_mut(layout, id)?;

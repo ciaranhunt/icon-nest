@@ -224,7 +224,6 @@ impl Render for OverlayView {
             .relative()
             .overflow_hidden()
             .track_focus(&self.focus_handle)
-            .on_any_mouse_down(cx.listener(Self::on_any_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up_out))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -235,9 +234,18 @@ impl Render for OverlayView {
             .on_file_drop_exit(cx.listener(Self::on_file_drop_exit));
 
         let children = self.build_children(cx);
+        let press = cx.listener(Self::on_any_mouse_down);
         let input_canvas = canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {
+                // The transparent client owns the entire work area. Use the
+                // current press coordinates even before GPUI has a hovered
+                // hitbox (first click after activation or keyboard input).
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase == gpui::DispatchPhase::Capture && bounds.contains(&event.position) {
+                        press(event, window, cx);
+                    }
+                });
                 window.handle_input(
                     &focus_handle,
                     ElementInputHandler::new(bounds, view_entity.clone()),
@@ -2174,7 +2182,8 @@ fn hit_test_canvas(shell: &AppShell, monitor_key: &str, point: LogicalPoint) -> 
         return CanvasHit::FenceContent { fence_id: fence.id };
     }
 
-    for (item_id, rect) in shell.free_item_layouts(monitor_key) {
+    // The last painted overlapping free icon is the visible target.
+    for (item_id, rect) in shell.free_item_layouts(monitor_key).into_iter().rev() {
         if rect.contains_point(point) {
             return CanvasHit::Icon {
                 item_id,
@@ -2385,14 +2394,11 @@ fn handle_canvas_left_down(
             shell.notify_change(cx);
         }
         CanvasHit::DesktopBlank => {
-            if shell.desktop_content_hidden {
-                if double {
-                    shell.toggle_desktop_content_hidden(cx);
-                }
-                return;
-            }
             if double {
                 shell.toggle_desktop_content_hidden(cx);
+                return;
+            }
+            if shell.desktop_content_hidden {
                 return;
             }
             shell.controller.focus = FocusTarget::Desktop;
@@ -3908,6 +3914,93 @@ fn utf16_index_for_x(text: &str, width: f32, local_x: f32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_press_hits_unselected_icons_at_scaled_monitor_coordinates() {
+        use icon_nest_domain::{AppState, ItemType, Layout, LayoutStore, PixelRect};
+        use icon_nest_platform::{MockDesktopHost, mock_item};
+        let monitor = MonitorSnapshot {
+            key: "primary".into(),
+            device_name: "test".into(),
+            bounds: PixelRect::new(0, 0, 1920, 1080),
+            work_area: PixelRect::new(0, 0, 1920, 1040),
+            scale_factor: 1.5,
+            is_primary: true,
+        };
+        let mut layout = Layout {
+            monitors: vec![monitor],
+            ..Layout::default()
+        };
+        let fence = icon_nest_domain::create_fence(
+            &mut layout,
+            "primary",
+            LogicalPoint::new(240.0, 160.0),
+            LogicalSize::new(320.0, 240.0),
+            None,
+        )
+        .unwrap();
+        let items = [
+            mock_item("free", "Free", ItemType::File),
+            mock_item("inside", "Inside", ItemType::Shortcut),
+        ];
+        icon_nest_domain::ensure_free_assignments(&mut layout, &items);
+        icon_nest_domain::assign_item(&mut layout, "inside", fence.id, None).unwrap();
+        let mut state = AppState::new(layout);
+        for item in items {
+            state.items.insert(item.id.clone(), item);
+        }
+        let shell = AppShell::new(
+            crate::UiBridge::new(state, Arc::new(MockDesktopHost::new())),
+            LayoutStore::new("unused.json"),
+            Default::default(),
+        );
+        let hit = |x, y| hit_test_canvas(&shell, "primary", LogicalPoint::new(x, y));
+        assert!(shell.controller.selection.is_empty());
+        for (x, y, item_id, fence_id) in [
+            (48.0, 40.0, "free", None),
+            (288.0, 232.0, "inside", Some(fence.id)),
+        ] {
+            let first = hit(x, y);
+            assert_eq!(
+                first,
+                CanvasHit::Icon {
+                    item_id: item_id.into(),
+                    fence_id
+                }
+            );
+            assert!(pair_press(Some(first), &hit(x + 1.0, y), 2));
+        }
+        assert!(matches!(hit(480.0, 320.0), CanvasHit::FenceContent { .. }));
+        assert!(matches!(
+            hit(260.0, 178.0),
+            CanvasHit::Settings {
+                kind: MenuKind::FenceIcons,
+                ..
+            }
+        ));
+        assert!(matches!(
+            hit(510.0, 178.0),
+            CanvasHit::Settings {
+                kind: MenuKind::FenceTitle,
+                ..
+            }
+        ));
+        assert!(matches!(
+            hit(400.0, 161.0),
+            CanvasHit::FenceResize {
+                edge: ResizeEdge::Top,
+                ..
+            }
+        ));
+        assert!(matches!(
+            hit(400.0, 399.0),
+            CanvasHit::FenceResize {
+                edge: ResizeEdge::Bottom,
+                ..
+            }
+        ));
+        assert_eq!(hit(800.0, 440.0), CanvasHit::DesktopBlank);
+    }
 
     #[test]
     fn pair_only_identical_targets_and_never_controls() {

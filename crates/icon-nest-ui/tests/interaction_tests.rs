@@ -773,7 +773,7 @@ fn vertical_resize_and_move_survive_layout_reload() {
     let mut controller = DesktopInteractionController::default();
     let area = monitor().logical_work_area();
     for (edge, y, dy, expected_y, height) in [
-        (ResizeEdge::Top, 161.0, -48.0, 112.0, 288.0),
+        (ResizeEdge::Top, 161.0, -47.0, 112.0, 288.0),
         (ResizeEdge::Bottom, 399.0, 64.0, 112.0, 352.0),
         (ResizeEdge::Bottom, 463.0, 900.0, 112.0, 928.0),
         (ResizeEdge::Bottom, 1039.0, -576.0, 112.0, 352.0),
