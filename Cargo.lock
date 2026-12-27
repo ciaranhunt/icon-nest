@@ -2307,7 +2307,7 @@ dependencies = [
 
 [[package]]
 name = "icon-nest-app"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "icon-nest-domain",
  "icon-nest-platform",
@@ -2316,7 +2316,7 @@ dependencies = [
 
 [[package]]
 name = "icon-nest-domain"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "directories",
  "serde",
@@ -2327,7 +2327,7 @@ dependencies = [
 
 [[package]]
 name = "icon-nest-guard"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "icon-nest-domain",
  "icon-nest-platform",
@@ -2337,7 +2337,7 @@ dependencies = [
 
 [[package]]
 name = "icon-nest-platform"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-channel",
  "base64",
@@ -2353,7 +2353,7 @@ dependencies = [
 
 [[package]]
 name = "icon-nest-ui"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-channel",
  "gpui",

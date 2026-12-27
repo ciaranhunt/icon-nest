@@ -30,3 +30,7 @@ git diff --check
 ```
 
 Linux 共 75 项通过、0 失败，含新增 7 项。两个目标 Clippy 无警告。Windows GNU dev 主程序和守护程序均为 PE32+ x86-64。新增 Windows 专属输入优先级测试仅编译检查，未运行。未执行 MSVC Release、安装器或 Windows UI，未采集截图。[实机清单](quickstart.md) 含操作和预期结果。未修改安装、托盘、接管或更新实现。
+
+## 0.1.6 发布复核
+
+2026-12-27 重新获取 origin/main 和标签，基线 f43d6d9，上一版 v0.1.5。更新工作区及五个本地包版本后重新通过格式检查、75 项 Linux 测试和 Linux / Windows GNU 双目标 Clippy。Windows MSVC Release 及打包结果见 [标签工作流](https://github.com/ciaranhunt/icon-nest/actions/workflows/windows.yml?query=branch%3Av0.1.6) 和 [发布记录](https://github.com/ciaranhunt/icon-nest/releases/tag/v0.1.6)。自动烟测不覆盖 T009 实机清单。
