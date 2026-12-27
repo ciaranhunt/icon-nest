@@ -543,6 +543,8 @@ pub fn mock_item(
             ItemType::Virtual => ItemCapabilities::virtual_item(),
             _ => ItemCapabilities::filesystem(),
         },
+        shortcut_target: String::new(),
+        product_name: String::new(),
         icon_key: Uuid::nil().to_string(),
     }
 }

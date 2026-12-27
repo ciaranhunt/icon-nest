@@ -1,3 +1,6 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -19,14 +22,17 @@ fn main() -> ExitCode {
 
     match mode {
         GuardMode::Help => {
-            print!("{}", usage());
+            icon_nest_platform::prepare_cli_output();
+            let _ = std::io::stdout().write_all(usage().as_bytes());
             ExitCode::SUCCESS
         }
         GuardMode::Version => {
-            println!("{}", version_line());
+            icon_nest_platform::prepare_cli_output();
+            let _ = writeln!(std::io::stdout(), "{}", version_line());
             ExitCode::SUCCESS
         }
         GuardMode::Restore { session_file } => {
+            icon_nest_platform::prepare_cli_output();
             let host = native_host();
             run_restore(&*host, &session_file)
         }

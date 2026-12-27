@@ -5,6 +5,7 @@
 //! takeover lifecycle. Rendering and pointer/keyboard hit-testing live in the
 //! `overlay` child module.
 
+mod activity;
 mod material;
 mod overlay;
 
@@ -215,6 +216,7 @@ pub struct AppShell {
     pending_click_select: Option<ItemId>,
     locked_move_attempt: Option<(FenceId, LogicalPoint, bool)>,
     keyboard_item: Option<ItemId>,
+    activity: activity::Live,
     desktop_content_hidden: bool,
     last_toast_count: usize,
     toast_deadline: Option<Instant>,
@@ -270,6 +272,7 @@ impl AppShell {
             pending_click_select: None,
             locked_move_attempt: None,
             keyboard_item: None,
+            activity: Default::default(),
             desktop_content_hidden: false,
             last_toast_count: 0,
             toast_deadline: None,
@@ -477,6 +480,7 @@ impl AppShell {
     }
 
     fn start_background_tasks(&mut self, cx: &mut Context<Self>) {
+        activity::start(cx);
         let receiver = self.bridge.host().subscribe();
         let shell_for_events = cx.entity();
         cx.spawn(async move |_this, cx| {

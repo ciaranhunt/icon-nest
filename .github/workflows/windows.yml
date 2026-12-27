@@ -77,11 +77,12 @@ jobs:
           $release = "target\$env:CARGO_BUILD_TARGET\release"
           New-Item -ItemType Directory -Path package | Out-Null
           Copy-Item "$release\icon-nest.exe", "$release\icon-nest-guard.exe" -Destination package
-          $app = & .\package\icon-nest.exe --version
-          if ($LASTEXITCODE -ne 0 -or $app -notmatch '^icon-nest (\S+)$') { throw 'App smoke test failed' }
+          . ./packaging/read-version.ps1
+          $app = Read-IconNestVersion './package/icon-nest.exe'
+          if ($app -notmatch '^icon-nest (\S+)$') { throw 'App smoke test failed' }
           $version = $Matches[1]
-          $guard = & .\package\icon-nest-guard.exe --version
-          if ($LASTEXITCODE -ne 0 -or $guard -ne "icon-nest-guard $version") { throw 'Guard smoke test failed or version mismatch' }
+          $guard = Read-IconNestVersion './package/icon-nest-guard.exe'
+          if ($guard -ne "icon-nest-guard $version") { throw 'Guard smoke test failed or version mismatch' }
           "Icon Nest $version (Windows x64) - $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
           "APP_VERSION=$version" >> $env:GITHUB_ENV
           "version=$version" >> $env:GITHUB_OUTPUT

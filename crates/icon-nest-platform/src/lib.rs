@@ -13,9 +13,9 @@ mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::{
     IpcMessage, IpcServer, ShellMenuResult, WallpaperFit, acquire_single_instance,
-    activate_overlay, broadcast_restore, broadcast_show, hide_console_window_if_owned,
-    high_contrast_enabled, install_session_subclass, running_elevated, set_overlay_visible,
-    show_shell_menu, static_wallpaper, wallpaper_revision,
+    activate_overlay, activity, broadcast_restore, broadcast_show, high_contrast_enabled,
+    install_session_subclass, running_elevated, set_overlay_visible, show_shell_menu,
+    static_wallpaper, wallpaper_revision,
 };
 
 use std::fmt;
@@ -528,5 +528,22 @@ impl DesktopHost for UnsupportedDesktopHost {
         Err(PlatformError::NotSupported(
             "tray integration requires Windows".to_owned(),
         ))
+    }
+}
+
+/// GUI binaries have no implicit console. Reuse the caller's console only
+/// for explicit CLI requests, without replacing an inherited stdout pipe.
+pub fn prepare_cli_output() {
+    #[cfg(windows)]
+    {
+        use ::windows::Win32::System::Console::{
+            ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
+        };
+        // SAFETY: Only attaches to an existing console. Never creates one.
+        unsafe {
+            if GetStdHandle(STD_OUTPUT_HANDLE).is_err() {
+                let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+            }
+        }
     }
 }

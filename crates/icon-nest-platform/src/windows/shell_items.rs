@@ -237,7 +237,11 @@ unsafe fn build_desktop_item(
         ItemCapabilities::virtual_item()
     };
 
+    let (shortcut_target, product_name) =
+        application_metadata(&shell_item, &parsing_name, item_type);
     Ok(DesktopItem {
+        shortcut_target,
+        product_name,
         id,
         display_name,
         parsing_name,
@@ -269,6 +273,50 @@ pub(super) fn shell_error(context: &str, error: windows_core::Error) -> Platform
     }
 }
 
+// Read properties on the enumeration worker. Never resolve, launch or repair links.
+fn application_metadata(item: &IShellItem, path: &str, kind: ItemType) -> (String, String) {
+    use windows::Win32::Storage::EnhancedStorage::{
+        PKEY_FileDescription, PKEY_Link_TargetParsingPath, PKEY_Software_ProductName,
+    };
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    use windows::Win32::UI::Shell::{IShellItem2, SHCreateItemFromParsingName};
+    use windows_core::{HSTRING, Interface};
+    fn fixed(path: &str) -> bool {
+        path.as_bytes().get(1..3) == Some(b":\\")
+            && path.as_bytes()[0].is_ascii_alphabetic()
+            && unsafe { GetDriveTypeW(&HSTRING::from(&path[..3])) == 3 }
+    }
+    if !matches!(kind, ItemType::File | ItemType::Shortcut) || !fixed(path) {
+        return Default::default();
+    }
+    // SAFETY: Shell items live in this apartment. GetString transfers a
+    // CoTaskMem string, consumed once. Only query local executable targets.
+    unsafe {
+        let target = if kind == ItemType::Shortcut {
+            item.cast::<IShellItem2>()
+                .and_then(|i| i.GetString(&PKEY_Link_TargetParsingPath))
+                .map(|p| take_pwstr(p))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let file = if target.is_empty() { path } else { &target };
+        let product = if file.to_ascii_lowercase().ends_with(".exe") && fixed(file) {
+            let exe: windows_core::Result<IShellItem2> =
+                SHCreateItemFromParsingName(&HSTRING::from(file), None);
+            exe.and_then(|i| {
+                i.GetString(&PKEY_Software_ProductName)
+                    .or_else(|_| i.GetString(&PKEY_FileDescription))
+            })
+            .map(|p| take_pwstr(p))
+            .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        (target, product)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,5 +340,32 @@ mod tests {
         let pidl = OwnedPidl::decode(&id).unwrap();
         assert_eq!(pidl.words, vec![4, 0x1234, 0]);
         assert_eq!(unsafe { serialize_pidl(pidl.as_ptr()) }.unwrap(), id);
+    }
+
+    #[test]
+    fn renamed_shortcut_reads_target_without_launching_it() {
+        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
+        use windows::Win32::UI::Shell::{IShellLinkW, SHCreateItemFromParsingName, ShellLink};
+        use windows_core::{HSTRING, Interface};
+        let _com = ComGuard::enter().unwrap();
+        let file = std::env::temp_dir().join(format!("{}.lnk", uuid::Uuid::new_v4()));
+        let target = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join(r"System32\notepad.exe");
+        let path = HSTRING::from(file.as_path());
+        // SAFETY: COM is initialized and interfaces remain on this thread.
+        let (name, product) = unsafe {
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            link.SetPath(&HSTRING::from(target.as_path())).unwrap();
+            link.cast::<IPersistFile>()
+                .unwrap()
+                .Save(&path, true)
+                .unwrap();
+            let item: IShellItem = SHCreateItemFromParsingName(&path, None).unwrap();
+            application_metadata(&item, &file.to_string_lossy(), ItemType::Shortcut)
+        };
+        std::fs::remove_file(file).unwrap();
+        assert!(name.to_lowercase().ends_with("notepad.exe"), "{name}");
+        assert!(!product.is_empty());
     }
 }

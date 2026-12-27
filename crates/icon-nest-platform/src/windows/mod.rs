@@ -5,6 +5,7 @@
 //! extraction, overlay placement, native icon takeover/recovery, tray, single
 //! instance, and startup registration.
 
+pub mod activity;
 mod com;
 mod desktop_window;
 mod drag_out;
@@ -198,25 +199,3 @@ pub use shell_menu::{ShellMenuResult, show_shell_menu};
 pub use single_instance::{
     IpcMessage, IpcServer, acquire_single_instance, broadcast_restore, broadcast_show,
 };
-
-/// Hide the console window created for a double-clicked GUI launch.
-///
-/// When the process shares a console with a terminal, the terminal is left
-/// alone so command-line usage such as `--version` and `--restore` still works.
-pub fn hide_console_window_if_owned() {
-    use windows::Win32::System::Console::{GetConsoleProcessList, GetConsoleWindow};
-    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
-
-    // SAFETY: These calls only inspect and hide the current process console.
-    unsafe {
-        let console = GetConsoleWindow();
-        if console.0.is_null() {
-            return;
-        }
-        let mut processes = [0u32; 2];
-        let count = GetConsoleProcessList(&mut processes);
-        if count <= 1 {
-            let _ = ShowWindow(console, SW_HIDE);
-        }
-    }
-}
