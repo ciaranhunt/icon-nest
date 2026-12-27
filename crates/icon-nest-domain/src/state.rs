@@ -41,6 +41,11 @@ impl AppState {
     }
 
     #[must_use]
+    pub fn can_undo_classification(&self) -> bool {
+        self.classification_undo.is_some() && !self.read_only
+    }
+
+    #[must_use]
     pub fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
         self
@@ -290,7 +295,7 @@ impl AppState {
                 } else {
                     effects.push(DomainEffect::Notify {
                         level: NotifyLevel::Info,
-                        message: "桌面项目已按类型归类".to_owned(),
+                        message: "无需移动，未识别的项目保留原位".to_owned(),
                     });
                 }
             }

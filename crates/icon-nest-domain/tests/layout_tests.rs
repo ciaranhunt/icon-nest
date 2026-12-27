@@ -37,6 +37,8 @@ fn item(id: &str, item_type: ItemType) -> DesktopItem {
         } else {
             ItemCapabilities::filesystem()
         },
+        shortcut_target: String::new(),
+        product_name: String::new(),
         icon_key: format!("icon:{id}"),
     }
 }
@@ -228,7 +230,13 @@ fn auto_classify_groups_items_sets_icons_and_undo_restores_layout() {
             .iter()
             .any(|fence| fence.name == "文件夹")
     );
-    assert!(state.layout.fences.iter().any(|fence| fence.name == "程序"));
+    assert!(
+        state
+            .layout
+            .fences
+            .iter()
+            .any(|fence| fence.name == "浏览器")
+    );
     assert!(
         state
             .layout
@@ -519,4 +527,56 @@ fn island_setting_is_idempotent_and_survives_classification_undo() {
     state.apply(DomainCommand::UndoAutoClassify).unwrap();
     expected.settings.dynamic_island_enabled = true;
     assert_eq!(state.layout, expected);
+}
+
+#[test]
+fn purpose_uses_local_signals_before_alias_and_requires_consistent_evidence() {
+    use icon_nest_domain::classify_item;
+    for (target, product, alias, expected) in [
+        ("WINWORD.EXE", "", "文档", "办公"),
+        ("Code.exe", "Visual Studio Code", "Chrome", "开发"),
+        ("chrome.exe", "Google Chrome", "工作入口", "浏览器"),
+        ("app.exe", "微信", "聊天", "通讯"),
+        ("vlc.exe", "", "视频", "影音"),
+        (r"Steam\steamapps\common\title.exe", "", "游戏入口", "游戏"),
+        ("opaque.exe", "", "PowerToys", "工具"),
+        ("unknown.exe", "", "steamboat", "其他"),
+        ("chrome.exe", "Visual Studio Code", "Chrome", "其他"),
+    ] {
+        let mut input = item(alias, ItemType::Shortcut);
+        input.shortcut_target = format!(r"C:\Apps\{target}");
+        input.product_name = product.to_owned();
+        assert_eq!(classify_item(&input).fence_name(), expected, "{target}");
+    }
+    assert_eq!(
+        classify_item(&item("会议纪要.pdf", ItemType::File)).fence_name(),
+        "办公"
+    );
+}
+
+#[test]
+fn unknown_apps_stay_put_and_overrides_yield_to_locked_fences() {
+    let mut layout = layout_with_monitors();
+    let unknown = item("unknown.exe", ItemType::File);
+    assert_eq!(
+        icon_nest_domain::classify_item(&item("123.pdf", ItemType::File)),
+        icon_nest_domain::ItemCategory::Other
+    );
+    let before = layout.clone();
+    icon_nest_domain::auto_classify(&mut layout, [&unknown]).unwrap();
+    assert_eq!(layout, before);
+    layout
+        .settings
+        .purpose_overrides
+        .insert(unknown.display_name.clone(), "工具".into());
+    icon_nest_domain::auto_classify(&mut layout, [&unknown]).unwrap();
+    assert_eq!(layout.fences[0].name, "工具");
+    layout.fences[0].locked = true;
+    layout
+        .settings
+        .purpose_overrides
+        .insert(unknown.display_name.clone(), "办公".into());
+    let before = layout.clone();
+    icon_nest_domain::auto_classify(&mut layout, [&unknown]).unwrap();
+    assert_eq!(layout, before);
 }

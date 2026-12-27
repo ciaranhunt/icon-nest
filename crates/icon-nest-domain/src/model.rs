@@ -260,6 +260,10 @@ pub struct DesktopItem {
     pub display_name: String,
     #[serde(default)]
     pub parsing_name: String,
+    #[serde(default)]
+    pub shortcut_target: String,
+    #[serde(default)]
+    pub product_name: String,
     pub item_type: ItemType,
     #[serde(default)]
     pub capabilities: ItemCapabilities,
@@ -415,6 +419,7 @@ impl MonitorSnapshot {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
+    pub purpose_overrides: std::collections::BTreeMap<String, String>,
     pub dynamic_island_enabled: bool,
     pub start_with_windows: bool,
     pub default_appearance: FenceAppearance,
@@ -424,6 +429,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            purpose_overrides: Default::default(),
             dynamic_island_enabled: false,
             start_with_windows: false,
             default_appearance: FenceAppearance::default(),

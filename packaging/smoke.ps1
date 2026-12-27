@@ -24,6 +24,12 @@ function Test-Binaries($dir) {
     foreach ($name in 'icon-nest', 'icon-nest-guard') {
         $exe = Join-Path $dir "$name.exe"
         if ((Get-FileHash $exe).Hash -ne (Get-FileHash "package\$name.exe").Hash) { throw "$exe mismatch" }
+        # Windows allocates a console before main for IMAGE_SUBSYSTEM_WINDOWS_CUI.
+        $pe = [IO.File]::ReadAllBytes($exe)
+        $header = [BitConverter]::ToInt32($pe, 0x3c)
+        if ([BitConverter]::ToUInt16($pe, $header + 24 + 68) -ne 2) {
+            throw "$name must use IMAGE_SUBSYSTEM_WINDOWS_GUI"
+        }
         $actual = & $exe --version
         if ($LASTEXITCODE -ne 0 -or $actual -ne "$name $env:APP_VERSION") { throw "$exe failed" }
         Write-Host "$dir -> $actual SHA256 $((Get-FileHash $exe).Hash)"

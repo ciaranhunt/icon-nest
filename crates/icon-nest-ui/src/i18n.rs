@@ -81,7 +81,7 @@ pub const fn text(key: TextKey) -> &'static str {
         TextKey::AlignLeft => "左对齐",
         TextKey::AlignFill => "铺满",
         TextKey::ClearIcon => "清除图标",
-        TextKey::AutoClassify => "自动分类",
+        TextKey::AutoClassify => "按用途自动分类",
         TextKey::UndoAutoClassify => "撤销上次分类",
         TextKey::DeleteFence => "删除分区",
         TextKey::MoveToFence => "移到分区",
@@ -187,15 +187,5 @@ pub const fn notification_title(level: NotifyLevel) -> &'static str {
         NotifyLevel::Info => "提示",
         NotifyLevel::Warning => "注意",
         NotifyLevel::Error => "错误",
-    }
-}
-
-pub fn island_label(count: usize, hidden: bool, hovered: bool) -> String {
-    if hidden {
-        format!("{count} 项   ·   点击恢复桌面")
-    } else if hovered {
-        format!("{count} 项   ·   点击隐藏图标")
-    } else {
-        format!("桌面  {count} 项")
     }
 }

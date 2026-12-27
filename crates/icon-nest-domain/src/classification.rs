@@ -14,7 +14,13 @@ use crate::model::{DesktopItem, FenceId, ItemId, ItemType, Layout};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ItemCategory {
     Folder,
-    Program,
+    Office,
+    Development,
+    Browser,
+    Chat,
+    Media,
+    Games,
+    Tools,
     Document,
     Image,
     Video,
@@ -29,7 +35,13 @@ impl ItemCategory {
     pub const fn fence_name(self) -> &'static str {
         match self {
             Self::Folder => "文件夹",
-            Self::Program => "程序",
+            Self::Office => "办公",
+            Self::Development => "开发",
+            Self::Browser => "浏览器",
+            Self::Chat => "通讯",
+            Self::Media => "影音",
+            Self::Games => "游戏",
+            Self::Tools => "工具",
             Self::Document => "文档",
             Self::Image => "图片",
             Self::Video => "视频",
@@ -44,7 +56,13 @@ impl ItemCategory {
     pub const fn icon(self) -> &'static str {
         match self {
             Self::Folder => "📁",
-            Self::Program => "🚀",
+            Self::Office => "▤",
+            Self::Development => "⌨",
+            Self::Browser => "◎",
+            Self::Chat => "✉",
+            Self::Media => "▶",
+            Self::Games => "♟",
+            Self::Tools => "⚒",
             Self::Document => "📄",
             Self::Image => "🖼",
             Self::Video => "🎬",
@@ -63,41 +81,218 @@ pub struct AutoClassifyOutcome {
     pub moved_items: usize,
 }
 
-/// Classify one desktop item by its Shell type and file extension.
+// Exact Latin tokens prevent false positives such as "steam" in "steamboat".
+// Resolve the executable before its enclosing directory or user-visible alias.
+const PURPOSES: &[(ItemCategory, &[&str])] = &[
+    (
+        ItemCategory::Office,
+        &[
+            "office",
+            "winword",
+            "excel",
+            "powerpnt",
+            "wps",
+            "onenote",
+            "libreoffice",
+            "outlook",
+            "办公",
+            "会议纪要",
+            "合同",
+            "报表",
+        ],
+    ),
+    (
+        ItemCategory::Development,
+        &[
+            "code",
+            "vscode",
+            "devenv",
+            "visual studio",
+            "jetbrains",
+            "idea64",
+            "pycharm64",
+            "git",
+            "github",
+            "docker",
+            "rustup",
+            "开发",
+            "编程",
+        ],
+    ),
+    (
+        ItemCategory::Browser,
+        &[
+            "chrome",
+            "msedge",
+            "firefox",
+            "brave",
+            "browser",
+            "vivaldi",
+            "浏览器",
+        ],
+    ),
+    (
+        ItemCategory::Chat,
+        &[
+            "wechat", "weixin", "qq", "telegram", "slack", "teams", "discord", "dingtalk", "微信",
+            "飞书", "钉钉",
+        ],
+    ),
+    (
+        ItemCategory::Media,
+        &[
+            "vlc",
+            "spotify",
+            "potplayer",
+            "potplayermini64",
+            "cloudmusic",
+            "foobar2000",
+            "播放器",
+            "网易云音乐",
+            "剪映",
+        ],
+    ),
+    (
+        ItemCategory::Games,
+        &[
+            "steam",
+            "steamapps",
+            "epicgameslauncher",
+            "minecraft",
+            "games",
+            "游戏",
+        ],
+    ),
+    (
+        ItemCategory::Tools,
+        &[
+            "7zfm",
+            "7zip",
+            "winrar",
+            "powertoys",
+            "notepad",
+            "everything",
+            "snipaste",
+            "工具",
+        ],
+    ),
+];
+
+fn signal(value: &str) -> Option<ItemCategory> {
+    let value = value.to_lowercase();
+    let mut result = None;
+    for &(category, keys) in PURPOSES {
+        if keys.iter().any(|key| {
+            if key.is_ascii() && !key.contains(' ') {
+                value
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|word| word == *key)
+            } else {
+                value.contains(key)
+            }
+        }) {
+            if result.is_some() {
+                return Some(ItemCategory::Other);
+            }
+            result = Some(category);
+        }
+    }
+    result
+}
+
 #[must_use]
 pub fn classify_item(item: &DesktopItem) -> ItemCategory {
+    if item.item_type == ItemType::Virtual {
+        return ItemCategory::System;
+    }
+    let path = if item.shortcut_target.is_empty() {
+        &item.parsing_name
+    } else {
+        &item.shortcut_target
+    };
+    let (parent, leaf) = path.rsplit_once(['/', '\\']).unwrap_or(("", path));
+    let leaf = if leaf.is_empty() {
+        item.display_name.as_str()
+    } else {
+        leaf
+    };
+    let binary = leaf.to_ascii_lowercase().ends_with(".exe");
+    if binary || item.item_type == ItemType::Shortcut {
+        let product = signal(&item.product_name);
+        let target = signal(leaf);
+        if product.is_some() && target.is_some() && product != target {
+            return ItemCategory::Other;
+        }
+        return product
+            .or(target)
+            .or_else(|| signal(parent))
+            .or_else(|| signal(&item.display_name))
+            .unwrap_or(ItemCategory::Other);
+    }
+    if let Some(category) = signal(&item.display_name) {
+        return category;
+    }
     match item.item_type {
         ItemType::Folder => ItemCategory::Folder,
-        ItemType::Shortcut => ItemCategory::Program,
-        ItemType::Virtual => ItemCategory::System,
-        ItemType::Unknown => ItemCategory::Other,
         ItemType::File => {
-            let name = if item.parsing_name.trim().is_empty() {
-                item.display_name.as_str()
-            } else {
-                item.parsing_name.as_str()
-            };
+            // A suffix alone is insufficient: require a matching name hint.
+            let name = leaf.to_lowercase();
+            let hints = |words: &[&str]| words.iter().any(|word| name.contains(word));
             let extension = name
                 .rsplit_once('.')
-                .map(|(_, extension)| extension.to_ascii_lowercase())
+                .map(|(_, ext)| ext.to_ascii_lowercase())
                 .unwrap_or_default();
             match extension.as_str() {
                 "doc" | "docx" | "pdf" | "txt" | "md" | "rtf" | "xls" | "xlsx" | "ppt" | "pptx"
-                | "csv" | "odt" | "ods" | "odp" => ItemCategory::Document,
+                | "csv" | "odt" | "ods" | "odp"
+                    if hints(&[
+                        "report", "invoice", "notes", "draft", "resume", "报告", "发票", "笔记",
+                        "简历", "文档",
+                    ]) =>
+                {
+                    ItemCategory::Document
+                }
                 "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "ico" | "tif"
-                | "tiff" | "heic" => ItemCategory::Image,
-                "mp4" | "mkv" | "avi" | "mov" | "wmv" | "flv" | "webm" | "m4v" => {
+                | "tiff" | "heic"
+                    if hints(&["img_", "dsc", "photo", "screenshot", "截图", "照片", "壁纸"]) =>
+                {
+                    ItemCategory::Image
+                }
+                "mp4" | "mkv" | "avi" | "mov" | "wmv" | "flv" | "webm" | "m4v"
+                    if hints(&["video", "recording", "movie", "录屏", "视频", "电影"]) =>
+                {
                     ItemCategory::Video
                 }
-                "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "wma" => ItemCategory::Audio,
-                "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "iso" => ItemCategory::Archive,
-                "exe" | "msi" | "bat" | "cmd" | "ps1" | "lnk" | "appref-ms" => {
-                    ItemCategory::Program
+                "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "wma"
+                    if hints(&["music", "song", "audio", "歌曲", "音乐", "录音"]) =>
+                {
+                    ItemCategory::Audio
+                }
+                "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "iso"
+                    if hints(&["backup", "archive", "备份", "归档"]) =>
+                {
+                    ItemCategory::Archive
                 }
                 _ => ItemCategory::Other,
             }
         }
+        _ => ItemCategory::Other,
     }
+}
+
+fn configured_category(layout: &Layout, item: &DesktopItem) -> ItemCategory {
+    let overrides = &layout.settings.purpose_overrides;
+    let Some(name) = overrides
+        .get(&item.parsing_name)
+        .filter(|_| !item.parsing_name.is_empty())
+        .or_else(|| overrides.get(&item.display_name))
+    else {
+        return classify_item(item);
+    };
+    PURPOSES
+        .iter()
+        .find(|(category, _)| category.fence_name() == name)
+        .map_or(ItemCategory::Other, |(category, _)| *category)
 }
 
 /// Group desktop items into category fences on each monitor.
@@ -129,8 +324,12 @@ pub fn auto_classify<'a>(
         }) {
             continue;
         }
+        let category = configured_category(layout, item);
+        if category == ItemCategory::Other {
+            continue;
+        }
         groups
-            .entry((monitor_key, classify_item(item)))
+            .entry((monitor_key, category))
             .or_default()
             .push(item.id.clone());
     }
