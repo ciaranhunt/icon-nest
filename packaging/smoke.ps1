@@ -1,5 +1,6 @@
 # Run only on a disposable Windows runner with a clean profile.
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/read-version.ps1"
 $base = "icon-nest-$env:APP_VERSION-windows-x64"
 $setup = Resolve-Path "package\$base-setup.exe"
 $install = "$env:LOCALAPPDATA\Programs\Icon Nest"
@@ -30,8 +31,8 @@ function Test-Binaries($dir) {
         if ([BitConverter]::ToUInt16($pe, $header + 24 + 68) -ne 2) {
             throw "$name must use IMAGE_SUBSYSTEM_WINDOWS_GUI"
         }
-        $actual = & $exe --version
-        if ($LASTEXITCODE -ne 0 -or $actual -ne "$name $env:APP_VERSION") { throw "$exe failed" }
+        $actual = Read-IconNestVersion $exe
+        if ($actual -ne "$name $env:APP_VERSION") { throw "$exe failed" }
         Write-Host "$dir -> $actual SHA256 $((Get-FileHash $exe).Hash)"
     }
 }

@@ -530,3 +530,20 @@ impl DesktopHost for UnsupportedDesktopHost {
         ))
     }
 }
+
+/// GUI binaries have no implicit console. Reuse the caller's console only
+/// for explicit CLI requests, without replacing an inherited stdout pipe.
+pub fn prepare_cli_output() {
+    #[cfg(windows)]
+    {
+        use ::windows::Win32::System::Console::{
+            ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
+        };
+        // SAFETY: Only attaches to an existing console. Never creates one.
+        unsafe {
+            if GetStdHandle(STD_OUTPUT_HANDLE).is_err() {
+                let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+            }
+        }
+    }
+}

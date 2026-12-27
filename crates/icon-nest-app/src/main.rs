@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+use std::io::Write;
 use std::process::ExitCode;
 
 use icon_nest_app::cli::{AppMode, CliError, parse_args, usage, version_line};
@@ -30,14 +31,19 @@ fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
     match parse_args(args) {
         Ok(AppMode::Help) => {
-            print!("{}", usage());
+            icon_nest_platform::prepare_cli_output();
+            let _ = std::io::stdout().write_all(usage().as_bytes());
             ExitCode::SUCCESS
         }
         Ok(AppMode::Version) => {
-            println!("{}", version_line());
+            icon_nest_platform::prepare_cli_output();
+            let _ = writeln!(std::io::stdout(), "{}", version_line());
             ExitCode::SUCCESS
         }
-        Ok(AppMode::Restore) => run_restore(),
+        Ok(AppMode::Restore) => {
+            icon_nest_platform::prepare_cli_output();
+            run_restore()
+        }
         Ok(AppMode::Normal) => run_application(false),
         Ok(AppMode::Autostart) => run_application(true),
         Err(CliError::InvalidArguments(message)) => {
