@@ -502,3 +502,21 @@ fn incremental_arrival_uses_monitor_local_order_and_keeps_entire_cell_visible() 
         Some(LogicalPoint::new(1832., 944.))
     );
 }
+
+#[test]
+fn island_setting_is_idempotent_and_survives_classification_undo() {
+    let mut state = icon_nest_domain::AppState::new(layout_with_monitors());
+    state.replace_items_after_full_enumeration(vec![item("Projects", ItemType::Folder)]);
+    let mut expected = state.layout.clone();
+    state.apply(DomainCommand::AutoClassify).unwrap();
+    assert_ne!(state.layout.fences, expected.fences);
+    let enable = DomainCommand::SetDynamicIsland { enabled: true };
+    assert_eq!(
+        state.apply(enable.clone()).unwrap(),
+        vec![icon_nest_domain::DomainEffect::PersistLayout]
+    );
+    assert!(state.apply(enable).unwrap().is_empty());
+    state.apply(DomainCommand::UndoAutoClassify).unwrap();
+    expected.settings.dynamic_island_enabled = true;
+    assert_eq!(state.layout, expected);
+}

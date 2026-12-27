@@ -38,6 +38,7 @@ pub enum MenuAction {
     AutoClassify,
     UndoAutoClassify,
     RestoreNativeDesktop,
+    ToggleDynamicIsland(bool),
     ToggleStartWithWindows(bool),
     Exit,
 }
@@ -325,6 +326,14 @@ fn desktop_blank_menu(context: &MenuContext<'_>) -> Vec<MenuItem> {
         MenuItem::action(
             text(TextKey::RestoreNativeDesktop),
             MenuAction::RestoreNativeDesktop,
+        ),
+        MenuItem::action(
+            text(if context.layout.settings.dynamic_island_enabled {
+                TextKey::DisableDynamicIsland
+            } else {
+                TextKey::EnableDynamicIsland
+            }),
+            MenuAction::ToggleDynamicIsland(!context.layout.settings.dynamic_island_enabled),
         ),
         MenuItem::action(
             if start_with_windows {

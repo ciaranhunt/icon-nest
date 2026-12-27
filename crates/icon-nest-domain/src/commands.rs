@@ -103,6 +103,9 @@ pub enum DomainCommand {
     ApplyDesktopEvent {
         event: DesktopEvent,
     },
+    SetDynamicIsland {
+        enabled: bool,
+    },
     SetStartWithWindows {
         enabled: bool,
     },

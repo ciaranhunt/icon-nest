@@ -260,6 +260,12 @@ impl AppState {
             DomainCommand::ApplyDesktopEvent { event } => {
                 self.apply_desktop_event(event, &mut effects);
             }
+            DomainCommand::SetDynamicIsland { enabled } => {
+                if self.layout.settings.dynamic_island_enabled != enabled {
+                    self.layout.settings.dynamic_island_enabled = enabled;
+                    self.mark_dirty(&mut effects);
+                }
+            }
             DomainCommand::SetStartWithWindows { enabled } => {
                 if self.layout.settings.start_with_windows != enabled {
                     self.layout.settings.start_with_windows = enabled;
@@ -293,6 +299,8 @@ impl AppState {
                     let existing: std::collections::HashSet<ItemId> =
                         self.items.keys().cloned().collect();
                     let mut restored = previous;
+                    // Classification only changes grouping, never user preferences.
+                    restored.settings = self.layout.settings.clone();
                     restored
                         .assignments
                         .retain(|assignment| existing.contains(&assignment.item_id));

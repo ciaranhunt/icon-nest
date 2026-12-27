@@ -82,6 +82,7 @@ enum ConfirmButton {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HoverControl {
+    Island,
     MenuRow(usize),
     Appearance(AppearanceControl),
     Confirm(ConfirmButton),
@@ -170,6 +171,7 @@ enum ReleaseKind {
 type TitleIcons = std::collections::HashMap<FenceId, LogicalRect>;
 
 pub(super) struct OverlayView {
+    island: Option<LogicalRect>,
     title_icons: std::rc::Rc<std::cell::RefCell<TitleIcons>>,
     materials: super::material::Materials,
     pub(super) shell: Entity<AppShell>,
@@ -206,6 +208,7 @@ impl OverlayView {
             focus_handle,
             _shell_subscription: shell_subscription,
             _window_subscriptions: vec![blur_subscription],
+            island: None,
             title_icons: Default::default(),
             hover_control: None,
             press_ctrl: false,
@@ -270,7 +273,7 @@ impl Render for OverlayView {
 }
 
 impl OverlayView {
-    fn build_children(&self, cx: &App) -> Vec<AnyElement> {
+    fn build_children(&mut self, cx: &App) -> Vec<AnyElement> {
         let shell = self.shell.read(cx);
         let contrast = icon_nest_platform::high_contrast_enabled();
         self.title_icons.borrow_mut().clear();
@@ -279,8 +282,16 @@ impl OverlayView {
         let work_area = monitor_work_area(shell, &self.monitor_key);
         let metrics = monitor_metrics(shell, &self.monitor_key);
 
-        if !shell.desktop_content_hidden {
+        let show_island = island_available(shell);
+        let mut obstacles = Vec::new();
+        if !shell.desktop_content_hidden || show_island {
             for (item_id, rect) in shell.free_item_layouts(&self.monitor_key) {
+                if show_island {
+                    obstacles.push(rect);
+                }
+                if shell.desktop_content_hidden {
+                    continue;
+                }
                 if let Some(item) = shell.bridge.state.items.get(&item_id) {
                     children.push(render_icon_cell_in_parent(
                         shell,
@@ -307,9 +318,21 @@ impl OverlayView {
                 .collect();
             fences.sort_by_key(|fence| fence.z_order);
             for fence in fences {
-                children.push(self.render_fence(shell, fence, metrics, contrast));
+                if show_island {
+                    obstacles.push(fence_visual_rect(
+                        fence.origin,
+                        fence.size,
+                        fence_is_visually_collapsed(shell, fence),
+                        metrics,
+                    ));
+                }
+                if !shell.desktop_content_hidden {
+                    children.push(self.render_fence(shell, fence, metrics, contrast));
+                }
             }
+        }
 
+        if !shell.desktop_content_hidden {
             self.append_preview_elements(&mut children, shell, metrics, work_area);
 
             if let Some(item_id) = shell.hovered_item.as_ref()
@@ -322,6 +345,50 @@ impl OverlayView {
             {
                 children.push(render_tooltip(&label, rect, work_area));
             }
+        }
+
+        let hovered = self.hover_control == Some(HoverControl::Island);
+        self.island = if show_island {
+            if !shell.bridge.toasts().is_empty()
+                && shell.primary_monitor_key().as_deref() == Some(&self.monitor_key)
+            {
+                obstacles.push(toast_rect(work_area, 0));
+            }
+            crate::island::island_rect(
+                work_area,
+                obstacles,
+                hovered || shell.desktop_content_hidden,
+            )
+        } else {
+            None
+        };
+        if let Some(rect) = self.island {
+            let palette = ThemePalette::default();
+            let label = crate::i18n::island_label(
+                shell.bridge.state.items.len(),
+                shell.desktop_content_hidden,
+                hovered,
+            );
+            let dot = if contrast {
+                [255; 4]
+            } else if shell.desktop_content_hidden {
+                palette.text_secondary
+            } else {
+                palette.accent
+            };
+            children.push(
+                floating_panel(rect, contrast)
+                    .rounded(px(rect.height / 2.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(9.0))
+                    .text_size(px(TITLE_TEXT_SIZE))
+                    .text_color(rgba(palette.text_primary))
+                    .child(div().size(px(7.0)).rounded(px(4.0)).bg(rgba(dot)))
+                    .child(label)
+                    .into_any_element(),
+            );
         }
 
         if let Some(menu) = shell
@@ -1014,6 +1081,13 @@ impl OverlayView {
             }
         }
 
+        if island_available(shell) && self.island.is_some_and(|rect| rect.contains_point(point)) {
+            return HoverResult {
+                control: Some(HoverControl::Island),
+                cursor: CursorStyle::PointingHand,
+                ..HoverResult::empty()
+            };
+        }
         if shell.desktop_content_hidden {
             return HoverResult::empty();
         }
@@ -1265,6 +1339,16 @@ impl OverlayView {
         let point = logical_point(event.position);
         let monitor_key = self.monitor_key.clone();
         let metrics = monitor_metrics(self.shell.read(cx), &monitor_key);
+
+        // Consume only painted left presses, before activating the desktop window.
+        if event.button == MouseButton::Left
+            && island_available(self.shell.read(cx))
+            && self.island.is_some_and(|rect| rect.contains_point(point))
+        {
+            self.shell
+                .update(cx, |shell, cx| shell.toggle_desktop_content_hidden(cx));
+            return;
+        }
 
         let editing = self.shell.read(cx).rename_draft.is_some();
         if editing {
@@ -1803,7 +1887,8 @@ impl OverlayView {
                 }
                 return;
             }
-            if shell.context_menu.is_some() {
+            // Hidden icons must not be selectable or actionable via shortcuts.
+            if shell.context_menu.is_some() || shell.desktop_content_hidden {
                 return;
             }
 
@@ -2112,6 +2197,17 @@ fn rgba(bytes: [u8; 4]) -> Rgba {
         b: f32::from(bytes[2]) / 255.0,
         a: f32::from(bytes[3]) / 255.0,
     }
+}
+
+fn island_available(shell: &AppShell) -> bool {
+    shell.bridge.state.layout.settings.dynamic_island_enabled
+        && shell.rename_draft.is_none()
+        && shell.appearance_draft.is_none()
+        && shell.pending_delete_fence.is_none()
+        && shell.context_menu.is_none()
+        && shell.external_drag_position.is_none()
+        && !shell.drag_out_pending
+        && matches!(shell.controller.interaction, DesktopInteraction::Idle)
 }
 
 fn monitor_work_area(shell: &AppShell, monitor_key: &str) -> LogicalRect {
@@ -2467,6 +2563,16 @@ fn handle_canvas_left_down(
         }
         CanvasHit::DesktopBlank => {
             if double {
+                // The island supplies its own feedback. Only background double
+                // clicks need a toast explaining the recovery gesture.
+                let message = if shell.desktop_content_hidden {
+                    "已显示桌面图标"
+                } else {
+                    "已隐藏桌面图标，双击空白桌面恢复"
+                };
+                shell
+                    .bridge
+                    .push_toast(Toast::new(ToastKind::Info, message));
                 shell.toggle_desktop_content_hidden(cx);
                 return;
             }
@@ -4023,6 +4129,45 @@ fn utf16_index_for_x(text: &str, width: f32, local_x: f32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn island_yields_to_desktop_interactions_but_can_restore_hidden_content() {
+        use icon_nest_domain::{AppState, Layout, LayoutStore};
+        use icon_nest_platform::MockDesktopHost;
+
+        let mut shell = AppShell::new(
+            crate::UiBridge::new(
+                AppState::new(Layout::default()),
+                Arc::new(MockDesktopHost::new()),
+            ),
+            LayoutStore::new("unused.json"),
+            Default::default(),
+        );
+        assert!(!island_available(&shell));
+        shell
+            .bridge
+            .handle_menu_action(MenuAction::ToggleDynamicIsland(true))
+            .unwrap();
+        assert!(island_available(&shell));
+        shell
+            .controller
+            .begin_blank_drag("primary", LogicalPoint::default(), false, None);
+        assert!(!island_available(&shell));
+        shell.controller.cancel();
+        shell.external_drag_position = Some(LogicalPoint::default());
+        assert!(!island_available(&shell));
+        shell.external_drag_position = None;
+        shell.context_menu = Some(ContextMenuState {
+            monitor_key: "primary".into(),
+            position: LogicalPoint::default(),
+            kind: MenuKind::DesktopBlank,
+            fence_id: None,
+        });
+        assert!(!island_available(&shell));
+        shell.context_menu = None;
+        shell.desktop_content_hidden = true;
+        assert!(island_available(&shell));
+    }
 
     #[test]
     fn first_press_hits_unselected_icons_at_scaled_monitor_coordinates() {

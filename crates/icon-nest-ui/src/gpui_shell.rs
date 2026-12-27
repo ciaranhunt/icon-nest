@@ -314,13 +314,8 @@ impl AppShell {
         self.pending_click_select = None;
         self.hovered_fence = None;
         self.hovered_item = None;
-        let message = if self.desktop_content_hidden {
-            "已隐藏桌面图标，双击空白桌面恢复"
-        } else {
-            "已显示桌面图标"
-        };
-        self.bridge.push_toast(Toast::new(ToastKind::Info, message));
-        cx.notify();
+        self.keyboard_item = None;
+        self.notify_change(cx);
     }
 
     fn sync_selection(&mut self) {
@@ -1251,6 +1246,17 @@ impl AppShell {
                 self.bridge.cancel_rename();
                 if let Some(item_id) = pending {
                     self.open_item_rename(&item_id);
+                }
+            }
+            MenuAction::ToggleDynamicIsland(enabled) => {
+                if self
+                    .bridge
+                    .handle_menu_action(MenuAction::ToggleDynamicIsland(enabled))
+                    .is_ok()
+                    && !enabled
+                    && self.desktop_content_hidden
+                {
+                    self.toggle_desktop_content_hidden(cx);
                 }
             }
             MenuAction::ToggleFencesVisible => {

@@ -415,6 +415,7 @@ impl MonitorSnapshot {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
+    pub dynamic_island_enabled: bool,
     pub start_with_windows: bool,
     pub default_appearance: FenceAppearance,
     pub language: String,
@@ -423,6 +424,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            dynamic_island_enabled: false,
             start_with_windows: false,
             default_appearance: FenceAppearance::default(),
             language: "zh-CN".to_owned(),

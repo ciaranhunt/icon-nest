@@ -816,3 +816,23 @@ fn vertical_resize_and_move_survive_layout_reload() {
     );
     assert_eq!(loaded.layout.fences[0].size, LogicalSize::new(320.0, 352.0));
 }
+
+#[test]
+fn desktop_menu_toggles_island_without_touching_startup_or_tray() {
+    let host = Arc::new(MockDesktopHost::new());
+    let mut bridge = UiBridge::new(AppState::new(layout()), host.clone());
+    let tray = bridge.menu(MenuKind::Tray, None);
+    for (label, enabled) in [("启用灵动岛", true), ("关闭灵动岛", false)] {
+        let item = bridge
+            .menu(MenuKind::DesktopBlank, None)
+            .into_iter()
+            .find(|item| item.label == label)
+            .unwrap();
+        assert!(item.enabled);
+        assert_eq!(item.action, Some(MenuAction::ToggleDynamicIsland(enabled)));
+        bridge.handle_menu_action(item.action.unwrap()).unwrap();
+        assert_eq!(bridge.layout().settings.dynamic_island_enabled, enabled);
+        assert_eq!(bridge.menu(MenuKind::Tray, None), tray);
+        assert!(!host.start_with_windows());
+    }
+}
